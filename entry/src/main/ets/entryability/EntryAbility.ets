@@ -6,7 +6,9 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.Ab
 import { window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { Downloads } from '../common/Downloads';
+import { DownloadController } from '../controller/DownloadController';
+import { OPEN_DOWNLOADS, OPEN_VIEW } from '../common/DownloadNotifier';
+import { WindowMode } from '../common/WindowMode';
 import { UrlUtils } from '../common/UrlUtils';
 import { Settings } from '../model/Settings';
 import { Logger } from '../common/Logger';
@@ -16,6 +18,7 @@ export default class EntryAbility extends UIAbility {
     this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     AppStorage.setOrCreate('abilityContext', this.context);
     AppStorage.setOrCreate('pendingUrl', '');
+    AppStorage.setOrCreate('pendingView', '');
     AppStorage.setOrCreate('memoryPressure', 0);
 
     // Warm the engine while the shell is still building its first frame.
@@ -28,9 +31,8 @@ export default class EntryAbility extends UIAbility {
     // The page waits for this before it restores or saves the session.
     Settings.start(this.context);
 
-    // Move what an earlier run had to leave behind, and drop stale staged files.
-    Downloads.sweepPending().catch((err: BusinessError) => {
-      Logger.warn('download sweep failed: ' + err.message);
+    DownloadController.shared().load().catch((err: BusinessError) => {
+      Logger.warn('download list failed: ' + err.message);
     });
 
     this.takeUrlFromWant(want);
@@ -42,6 +44,10 @@ export default class EntryAbility extends UIAbility {
 
   /** Accept http(s) links handed over by other applications. */
   private takeUrlFromWant(want: Want): void {
+    if (want.parameters?.[OPEN_VIEW] === OPEN_DOWNLOADS) {
+      AppStorage.setOrCreate('pendingView', OPEN_DOWNLOADS);
+      return;
+    }
     const uri: string | undefined = want.uri;
     if (uri === undefined || uri.length === 0) {
       return;
@@ -74,13 +80,19 @@ export default class EntryAbility extends UIAbility {
       try {
         const mainWindow: window.Window = windowStage.getMainWindowSync();
         mainWindow.setWindowLayoutFullScreen(false);
+        WindowMode.attach(mainWindow);
       } catch (error) {
         Logger.warn('window setup: ' + (error as BusinessError).message);
       }
     });
   }
 
+  onForeground(): void {
+    AppStorage.setOrCreate('inForeground', true);
+  }
+
   onBackground(): void {
+    AppStorage.setOrCreate('inForeground', false);
     try {
       webview.WebCookieManager.saveCookieSync();
     } catch (err) {

@@ -11,7 +11,7 @@ export default function securityTest() {
     it('anAddressAloneEarnsNoLock', 0, () => {
       expect(new BrowserTab('https://a.test/').shownSecurity()).assertEqual(PageSecurity.NONE);
       expect(BrowserTab.restored('https://a.test/', 'A').shownSecurity()).assertEqual(PageSecurity.NONE);
-      expect(BrowserTab.popup('https://a.test/').shownSecurity()).assertEqual(PageSecurity.NONE);
+      expect(BrowserTab.popup('https://a.test/', false).shownSecurity()).assertEqual(PageSecurity.NONE);
       expect(new BrowserTab('').shownSecurity()).assertEqual(PageSecurity.NONE);
     });
 

@@ -6,19 +6,25 @@
  * connects them to the controllers that hold the state.
  */
 import { webview } from '@kit.ArkWeb';
-import { pasteboard } from '@kit.BasicServicesKit';
 import { mediaquery } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BrowserTab } from '../model/BrowserTab';
 import { BrowserStore } from '../model/BrowserStore';
 import { Settings, SettingsKeys } from '../model/Settings';
 import { DialogRequest } from '../model/DialogRequest';
-import { OverlayKind, Suggestion } from '../common/Types';
+import { DownloadRecord } from '../model/DownloadRecord';
+import { Incognito } from '../model/Incognito';
+import { PageMenu } from '../model/PageMenu';
+import { Notice, SheetAction, SheetModel } from '../model/Sheet';
+import { OverlayKind, ROOT_FOLDER, Suggestion } from '../common/Types';
 import { Theme } from '../common/Theme';
-import { DownloadTarget } from '../common/Downloads';
+import { DownloadPlace } from '../common/Downloads';
+import { External } from '../common/External';
+import { WindowMode } from '../common/WindowMode';
 import { UrlUtils } from '../common/UrlUtils';
 import { Logger } from '../common/Logger';
 import { DialogQueue } from '../controller/DialogQueue';
+import { DownloadController } from '../controller/DownloadController';
 import { NavigationController } from '../controller/NavigationController';
 import { SessionController } from '../controller/SessionController';
 import { TabManager } from '../controller/TabManager';
@@ -26,9 +32,15 @@ import { BottomBar, OMNIBOX_ID, TopBar } from '../components/Chrome';
 import { WebTabView } from '../components/WebTabView';
 import { HomeLayer } from '../components/HomeView';
 import { TabSwitcher } from '../components/TabSwitcher';
-import { BookmarksView, HistoryView } from '../components/ListViews';
+import { BookmarksView } from '../components/BookmarksView';
+import { DownloadsView } from '../components/DownloadsView';
+import { HistoryView } from '../components/HistoryView';
 import { SettingsView } from '../components/SettingsView';
-import { DialogHost, FindBar, LinkMenu, MenuSheet, SaveToGalleryBar, SuggestionList, Toast } from '../components/Overlays';
+import { DialogHost, FindBar, MenuSheet, SaveToGalleryBar, SuggestionList, Toast } from '../components/Overlays';
+import { ActionSheet, NoticeBar } from '../components/Sheets';
+import { SiteInfoSheet } from '../components/SiteInfo';
+
+const NOTICE_MS: number = 8000;
 
 @Entry
 @Component
@@ -38,15 +50,23 @@ struct Index {
   @State dialogs: DialogQueue = new DialogQueue();
   @State overlayKind: number = OverlayKind.NONE;
   @State toastMessage: string = '';
-  @State pendingGallerySave: DownloadTarget | undefined = undefined;
+  @State downloads: DownloadController = DownloadController.shared();
+  @State pendingGallerySave: DownloadRecord | undefined = undefined;
   @State findVisible: boolean = false;
-  @State linkMenuUrl: string = '';
+  @State sheet: SheetModel | undefined = undefined;
+  /** None or one, as a list so the view is rebuilt for each. */
+  @State notices: Notice[] = [];
+  @State siteInfo: boolean = false;
+  @State fullscreen: boolean = false;
+  @State bookmarkFolder: number = ROOT_FOLDER;
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   @StorageLink('pendingUrl') @Watch('onPendingUrl') pendingUrl: string = '';
+  @StorageLink('pendingView') @Watch('onPendingView') pendingView: string = '';
   @StorageLink('memoryPressure') @Watch('onMemoryPressure') memoryPressure: number = 0;
   private session: SessionController = new SessionController(this.tabs);
   private queryListener: mediaquery.MediaQueryListener | undefined = undefined;
   private toastTimer: number = -1;
+  private noticeTimer: number = -1;
 
   // ------------------------------------------------------------- lifecycle
 
@@ -56,7 +76,10 @@ struct Index {
     this.tabs.setListener({
       onActiveChanged: (): void => {
         this.findVisible = false;
-        this.linkMenuUrl = '';
+        this.closeSheet();
+        this.siteInfo = false;
+        this.leaveFullscreen();
+        WindowMode.setHidden(this.tabs.active.incognito);
         this.dialogs.setActiveTab(this.tabs.active.id);
         this.nav.onActiveChanged();
       },
@@ -65,11 +88,39 @@ struct Index {
       },
       onPageGone: (tabId: number): void => {
         this.dialogs.cancelForTab(tabId);
+      },
+      onIncognitoEnded: (): void => {
+        this.downloads.dropIncognito();
+        Incognito.clear();
+      }
+    });
+    this.downloads.setListener({
+      onStarted: (record: DownloadRecord): void => {
+        this.showToast('Downloading ' + record.name);
+      },
+      onFinished: (record: DownloadRecord): void => {
+        if (record.place === DownloadPlace.STAGED) {
+          // A normal app can only reach the media library through a SaveButton tap.
+          this.pendingGallerySave = record;
+        } else {
+          this.showNotice(new Notice('Downloaded ' + record.name, 'Show', () => {
+            this.overlayKind = OverlayKind.DOWNLOADS;
+          }));
+        }
+      },
+      onFailed: (record: DownloadRecord): void => {
+        this.showNotice(new Notice('Download failed: ' + DownloadRecord.reason(record.errorCode), 'Show', () => {
+          this.overlayKind = OverlayKind.DOWNLOADS;
+        }));
+      },
+      onRestart: (url: string): void => {
+        this.download(url);
       }
     });
     this.dialogs.setActiveTab(this.tabs.active.id);
     // A link that started the browser opens at once; the restored tabs join it.
     this.onPendingUrl();
+    this.onPendingView();
     this.session.restore();
   }
 
@@ -109,6 +160,15 @@ struct Index {
     this.tabs.open(url, true);
   }
 
+  /** A download notification was tapped. */
+  onPendingView(): void {
+    if (this.pendingView.length > 0) {
+      this.pendingView = '';
+      this.leaveFullscreen();
+      this.overlayKind = OverlayKind.DOWNLOADS;
+    }
+  }
+
   onMemoryPressure(): void {
     if (this.memoryPressure > 0) {
       this.tabs.sleepBackground();
@@ -120,8 +180,20 @@ struct Index {
       this.dialogs.cancelShown();
       return true;
     }
-    if (this.linkMenuUrl.length > 0) {
-      this.linkMenuUrl = '';
+    if (this.sheet !== undefined) {
+      this.closeSheet();
+      return true;
+    }
+    if (this.siteInfo) {
+      this.siteInfo = false;
+      return true;
+    }
+    if (this.overlayKind === OverlayKind.BOOKMARKS && this.bookmarkFolder !== ROOT_FOLDER) {
+      this.bookmarkFolder = ROOT_FOLDER;
+      return true;
+    }
+    if (this.fullscreen) {
+      this.leaveFullscreen();
       return true;
     }
     if (this.overlayKind !== OverlayKind.NONE) {
@@ -179,6 +251,115 @@ struct Index {
     this.tabs.active.find('');
   }
 
+  private openNewTab(incognito: boolean): void {
+    this.overlayKind = OverlayKind.NONE;
+    this.tabs.open('', true, incognito);
+    this.focusOmnibox();
+  }
+
+  /** Dismiss the sheet as if the user had tapped beside it. */
+  private closeSheet(): void {
+    const sheet: SheetModel | undefined = this.sheet;
+    this.sheet = undefined;
+    sheet?.onDismiss();
+  }
+
+  private leaveFullscreen(): void {
+    if (!this.fullscreen) {
+      return;
+    }
+    for (const tab of this.tabs.tabs) {
+      tab.leaveFullscreen?.();
+    }
+    this.setFullscreen(false, false);
+  }
+
+  private setFullscreen(on: boolean, landscape: boolean): void {
+    this.fullscreen = on;
+    WindowMode.setFullscreen(on, landscape);
+  }
+
+  /** A notice must not cover something the user is using. */
+  private mayInterrupt(): boolean {
+    return !this.fullscreen && !this.nav.editing && !this.siteInfo && this.sheet === undefined &&
+      this.overlayKind === OverlayKind.NONE && this.dialogs.shown.length === 0 && this.pendingGallerySave === undefined;
+  }
+
+  private showNotice(notice: Notice): void {
+    this.notices = [notice];
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => {
+      this.notices = [];
+    }, NOTICE_MS);
+  }
+
+  /** The engine downloads through a page, so an empty tab has to fetch the address by opening it. */
+  private download(url: string): void {
+    if (!this.tabs.active.download(url)) {
+      this.tabs.open(url, true);
+    }
+  }
+
+  private share(url: string, title: string): void {
+    External.shareText(url, title).then((message: string) => {
+      if (message.length > 0) {
+        this.showToast(message);
+      }
+    });
+  }
+
+  private copyLink(url: string): void {
+    External.copy(url).then((copied: boolean) => {
+      this.showToast(copied ? 'Link copied' : 'The link could not be copied');
+    });
+  }
+
+  private showPageMenu(menu: PageMenu): void {
+    const incognito: boolean = this.tabs.active.incognito;
+    const actions: SheetAction[] = [];
+    const add = (icon: Resource, label: string, run: () => void): void => {
+      actions.push(new SheetAction(icon, label, (): void => {
+        menu.close();
+        run();
+      }));
+    };
+    if (menu.link.length > 0) {
+      const link: string = menu.link;
+      const isPage: boolean = UrlUtils.externalUrl(link).length > 0;
+      if (isPage) {
+        add($r('app.media.ic_add'), 'Open in new tab', (): void => {
+          this.tabs.open(link, false, incognito);
+          this.showToast('Opened in a new tab');
+        });
+        if (!incognito) {
+          add($r('app.media.ic_incognito'), 'Open in incognito tab', (): void => {
+            this.tabs.open(link, true, true);
+          });
+        }
+      }
+      add($r('app.media.ic_copy'), 'Copy link address', (): void => this.copyLink(link));
+      add($r('app.media.ic_share'), 'Share link', (): void => this.share(link, ''));
+      if (isPage) {
+        add($r('app.media.ic_download'), 'Download linked file', (): void => this.download(link));
+      }
+    }
+    if (menu.picture.length > 0) {
+      const picture: string = menu.picture;
+      add($r('app.media.ic_image'), 'Save picture', (): void => this.download(picture));
+      actions.push(new SheetAction($r('app.media.ic_copy'), 'Copy picture', (): void => {
+        menu.copyPicture();
+        this.showToast('Picture copied');
+      }));
+      if (UrlUtils.externalUrl(picture).length > 0) {
+        add($r('app.media.ic_open'), 'Open picture in new tab', (): void => {
+          this.tabs.open(picture, true, incognito);
+        });
+      }
+    }
+    const title: string = menu.link.length > 0 ? menu.link : menu.picture;
+    this.sheet = new SheetModel(title.substring(0, 300), actions, menu.close);
+  }
+
   private showToast(message: string): void {
     this.toastMessage = message;
     if (this.toastTimer >= 0) {
@@ -211,6 +392,9 @@ struct Index {
           onCancelEdit: (): void => {
             this.nav.cancelEditing();
           },
+          onSiteInfo: (): void => {
+            this.siteInfo = true;
+          },
           onStopOrReload: (): void => {
             const tab: BrowserTab = this.tabs.active;
             if (tab.loading) {
@@ -222,6 +406,7 @@ struct Index {
             }
           }
         })
+          .visibility(this.fullscreen ? Visibility.None : Visibility.Visible)
 
         if (this.findVisible) {
           FindBar({
@@ -245,7 +430,9 @@ struct Index {
                 tab: tab,
                 active: tab.id === this.tabs.active.id,
                 onVisit: (url: string, title: string): void => {
-                  BrowserStore.addVisit(url, title);
+                  if (!tab.incognito) {
+                    BrowserStore.addVisit(url, title);
+                  }
                   if (tab.id === this.tabs.active.id && !this.nav.editing) {
                     this.nav.text = UrlUtils.pretty(url);
                     this.nav.refreshBookmark();
@@ -258,11 +445,19 @@ struct Index {
                 onToast: (message: string): void => {
                   this.showToast(message);
                 },
-                onOfferGallerySave: (target: DownloadTarget): void => {
-                  this.pendingGallerySave = target;
+                onNotice: (notice: Notice): void => {
+                  this.showNotice(notice);
+                },
+                onOpenTab: (url: string): void => {
+                  this.tabs.open(url, true, tab.incognito);
+                },
+                onFullscreen: (on: boolean, landscape: boolean): void => {
+                  if (tab.id === this.tabs.active.id) {
+                    this.setFullscreen(on, landscape);
+                  }
                 },
                 onNewWindow: (targetUrl: string): webview.WebviewController => {
-                  return this.tabs.openPopup(targetUrl).controller;
+                  return this.tabs.openPopup(targetUrl, tab.incognito).controller;
                 },
                 onWindowExit: (tabId: number): void => {
                   this.tabs.close(tabId);
@@ -270,9 +465,11 @@ struct Index {
                 onActivateRequest: (tabId: number): void => {
                   this.tabs.select(tabId);
                 },
-                onLinkMenu: (linkUrl: string): void => {
+                onPageMenu: (menu: PageMenu): void => {
                   if (tab.id === this.tabs.active.id) {
-                    this.linkMenuUrl = linkUrl;
+                    this.showPageMenu(menu);
+                  } else {
+                    menu.close();
                   }
                 }
               })
@@ -329,6 +526,7 @@ struct Index {
             this.overlayKind = OverlayKind.MENU;
           }
         })
+          .visibility(this.fullscreen ? Visibility.None : Visibility.Visible)
       }
       .width('100%')
       .height('100%')
@@ -346,9 +544,10 @@ struct Index {
             this.tabs.close(id);
           },
           onNewTab: (): void => {
-            this.tabs.open('', true);
-            this.overlayKind = OverlayKind.NONE;
-            this.focusOmnibox();
+            this.openNewTab(false);
+          },
+          onNewIncognitoTab: (): void => {
+            this.openNewTab(true);
           },
           onCloseAll: (): void => {
             this.tabs.closeAll();
@@ -362,6 +561,23 @@ struct Index {
 
       if (this.overlayKind === OverlayKind.BOOKMARKS) {
         BookmarksView({
+          folderId: this.bookmarkFolder,
+          onOpenNewTab: (url: string): void => {
+            this.tabs.open(url, false, this.tabs.active.incognito);
+            this.showToast('Opened in a new tab');
+          },
+          onSheet: (sheet: SheetModel): void => {
+            this.sheet = sheet;
+          },
+          onDialog: (request: DialogRequest): void => {
+            this.dialogs.enqueue(this.tabs.active.id, request);
+          },
+          onToast: (message: string): void => {
+            this.showToast(message);
+          },
+          onChanged: (): void => {
+            this.nav.refreshBookmark();
+          },
           onOpen: (url: string): void => {
             this.overlayKind = OverlayKind.NONE;
             this.navigate(url);
@@ -374,6 +590,9 @@ struct Index {
 
       if (this.overlayKind === OverlayKind.HISTORY) {
         HistoryView({
+          onSheet: (sheet: SheetModel): void => {
+            this.sheet = sheet;
+          },
           onOpen: (url: string): void => {
             this.overlayKind = OverlayKind.NONE;
             this.navigate(url);
@@ -384,8 +603,29 @@ struct Index {
         })
       }
 
+      if (this.overlayKind === OverlayKind.DOWNLOADS) {
+        DownloadsView({
+          downloads: this.downloads,
+          onSheet: (sheet: SheetModel): void => {
+            this.sheet = sheet;
+          },
+          onGallery: (record: DownloadRecord): void => {
+            this.pendingGallerySave = record;
+          },
+          onToast: (message: string): void => {
+            this.showToast(message);
+          },
+          onClose: (): void => {
+            this.overlayKind = OverlayKind.NONE;
+          }
+        })
+      }
+
       if (this.overlayKind === OverlayKind.SETTINGS) {
         SettingsView({
+          onDialog: (request: DialogRequest): void => {
+            this.dialogs.enqueue(this.tabs.active.id, request);
+          },
           onClose: (): void => {
             this.overlayKind = OverlayKind.NONE;
           },
@@ -399,13 +639,23 @@ struct Index {
         MenuSheet({
           bookmarked: this.nav.bookmarked,
           canClose: this.tabs.tabs.length > 1,
+          hasPage: !this.tabs.active.isHome,
+          downloading: this.downloads.running,
           onDismiss: (): void => {
             this.overlayKind = OverlayKind.NONE;
           },
           onNewTab: (): void => {
+            this.openNewTab(false);
+          },
+          onNewIncognitoTab: (): void => {
+            this.openNewTab(true);
+          },
+          onShare: (): void => {
             this.overlayKind = OverlayKind.NONE;
-            this.tabs.open('', true);
-            this.focusOmnibox();
+            this.share(this.tabs.active.url, this.tabs.active.label());
+          },
+          onDownloads: (): void => {
+            this.overlayKind = OverlayKind.DOWNLOADS;
           },
           onToggleBookmark: (): void => {
             this.overlayKind = OverlayKind.NONE;
@@ -414,6 +664,7 @@ struct Index {
             });
           },
           onBookmarks: (): void => {
+            this.bookmarkFolder = ROOT_FOLDER;
             this.overlayKind = OverlayKind.BOOKMARKS;
           },
           onHistory: (): void => {
@@ -439,27 +690,23 @@ struct Index {
         })
       }
 
-      if (this.linkMenuUrl.length > 0) {
-        LinkMenu({
-          url: this.linkMenuUrl,
-          onOpen: (): void => {
-            const target: string = this.linkMenuUrl;
-            this.linkMenuUrl = '';
-            this.navigate(target);
-          },
-          onOpenNewTab: (): void => {
-            const target: string = this.linkMenuUrl;
-            this.linkMenuUrl = '';
-            this.tabs.open(target, false);
-            this.showToast('Opened in a new tab');
-          },
-          onCopy: (): void => {
-            const target: string = this.linkMenuUrl;
-            this.linkMenuUrl = '';
-            this.copyToClipboard(target);
+      if (this.siteInfo) {
+        SiteInfoSheet({
+          tab: this.tabs.active,
+          onToast: (message: string): void => {
+            this.showToast(message);
           },
           onDismiss: (): void => {
-            this.linkMenuUrl = '';
+            this.siteInfo = false;
+          }
+        })
+      }
+
+      if (this.sheet !== undefined) {
+        ActionSheet({
+          sheet: this.sheet,
+          onClose: (): void => {
+            this.sheet = undefined;
           }
         })
       }
@@ -467,8 +714,8 @@ struct Index {
       ForEach(this.dialogs.shown, (request: DialogRequest) => {
         DialogHost({
           request: request,
-          onConfirm: (text: string): void => {
-            this.dialogs.confirm(request, text);
+          onConfirm: (text: string, second: string): void => {
+            this.dialogs.confirm(request, text, second);
           },
           onCancel: (): void => {
             this.dialogs.cancel(request);
@@ -477,12 +724,16 @@ struct Index {
       }, (request: DialogRequest) => request.id.toString())
 
       // Held back while a sheet, dialog or the omnibox is up, so it never sits on top of one.
-      if (this.pendingGallerySave !== undefined && this.overlayKind === OverlayKind.NONE &&
+      if (this.pendingGallerySave !== undefined && !this.fullscreen && this.sheet === undefined &&
+        (this.overlayKind === OverlayKind.NONE || this.overlayKind === OverlayKind.DOWNLOADS) &&
         this.dialogs.shown.length === 0 && !this.nav.editing) {
         Column() {
           SaveToGalleryBar({
             target: this.pendingGallerySave,
-            onDone: (message: string): void => {
+            onDone: (saved: boolean, message: string): void => {
+              if (saved && this.pendingGallerySave !== undefined) {
+                this.downloads.markInGallery(this.pendingGallerySave);
+              }
               this.pendingGallerySave = undefined;
               this.showToast(message);
             },
@@ -499,6 +750,23 @@ struct Index {
         .hitTestBehavior(HitTestMode.None)
       }
 
+      ForEach(this.mayInterrupt() ? this.notices : [],
+        (notice: Notice) => {
+          Column() {
+            NoticeBar({
+              notice: notice,
+              onClose: (): void => {
+                this.notices = [];
+              }
+            })
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.End)
+          .padding({ left: 12, right: 12, bottom: 78 })
+          .hitTestBehavior(HitTestMode.None)
+        }, (notice: Notice) => notice.message)
+
       if (this.toastMessage.length > 0) {
         Column() {
           Toast({ message: this.toastMessage })
@@ -512,18 +780,5 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-  }
-
-  private copyToClipboard(text: string): void {
-    try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
-      pasteboard.getSystemPasteboard().setData(data).then(() => {
-        this.showToast('Link copied');
-      }).catch((err: BusinessError) => {
-        Logger.warn('clipboard: ' + err.message);
-      });
-    } catch (err) {
-      Logger.warn('clipboard: ' + (err as BusinessError).message);
-    }
   }
 }

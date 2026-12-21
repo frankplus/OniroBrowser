@@ -11,7 +11,8 @@ import { DialogKind, DialogRequest } from '../model/DialogRequest';
 import { SettingsKeys } from '../model/Settings';
 import { Metrics, Theme } from '../common/Theme';
 import { BrowserTab } from '../model/BrowserTab';
-import { DownloadKind, Downloads, DownloadTarget } from '../common/Downloads';
+import { DownloadKind, Downloads } from '../common/Downloads';
+import { DownloadRecord } from '../model/DownloadRecord';
 
 @Component
 export struct MenuSheet {
@@ -19,9 +20,14 @@ export struct MenuSheet {
   @StorageProp(SettingsKeys.DESKTOP) desktopMode: boolean = false;
   @Prop bookmarked: boolean;
   @Prop canClose: boolean;
+  @Prop hasPage: boolean;
+  @Prop downloading: number;
   onDismiss: () => void = () => {};
   onNewTab: () => void = () => {};
   onToggleBookmark: () => void = () => {};
+  onNewIncognitoTab: () => void = () => {};
+  onShare: () => void = () => {};
+  onDownloads: () => void = () => {};
   onBookmarks: () => void = () => {};
   onHistory: () => void = () => {};
   onFind: () => void = () => {};
@@ -47,7 +53,7 @@ export struct MenuSheet {
   }
 
   @Builder
-  menuRow(icon: Resource, label: string, tint: string, action: () => void) {
+  menuRow(id: string, icon: Resource, label: string, tint: string, action: () => void) {
     Row({ space: 14 }) {
       Image(icon)
         .width(20)
@@ -60,6 +66,7 @@ export struct MenuSheet {
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 13, bottom: 13 })
+    .id(id)
     .onClick(() => {
       action();
     })
@@ -107,17 +114,30 @@ export struct MenuSheet {
           .color(Theme.of(this.isDark).border)
           .strokeWidth(0.5)
 
-        this.menuRow($r('app.media.ic_bookmarks'), 'Bookmarks', Theme.of(this.isDark).text, (): void => {
+        this.menuRow('menuIncognito', $r('app.media.ic_incognito'), 'New incognito tab', Theme.of(this.isDark).text, (): void => {
+          this.onNewIncognitoTab();
+        })
+        if (this.hasPage) {
+          this.menuRow('menuShare', $r('app.media.ic_share'), 'Share page', Theme.of(this.isDark).text, (): void => {
+            this.onShare();
+          })
+        }
+        this.menuRow('menuBookmarks', $r('app.media.ic_bookmarks'), 'Bookmarks', Theme.of(this.isDark).text, (): void => {
           this.onBookmarks();
         })
-        this.menuRow($r('app.media.ic_history'), 'History', Theme.of(this.isDark).text, (): void => {
+        this.menuRow('menuHistory', $r('app.media.ic_history'), 'History', Theme.of(this.isDark).text, (): void => {
           this.onHistory();
         })
-        this.menuRow($r('app.media.ic_settings'), 'Settings', Theme.of(this.isDark).text, (): void => {
+        this.menuRow('menuDownloads', $r('app.media.ic_download'),
+          this.downloading > 0 ? 'Downloads (' + this.downloading + ' running)' : 'Downloads',
+          Theme.of(this.isDark).text, (): void => {
+            this.onDownloads();
+          })
+        this.menuRow('menuSettings', $r('app.media.ic_settings'), 'Settings', Theme.of(this.isDark).text, (): void => {
           this.onSettings();
         })
         if (this.canClose) {
-          this.menuRow($r('app.media.ic_close'), 'Close tab', Theme.of(this.isDark).danger, (): void => {
+          this.menuRow('menuCloseTab', $r('app.media.ic_close'), 'Close tab', Theme.of(this.isDark).danger, (): void => {
             this.onCloseTab();
           })
         }
@@ -133,106 +153,17 @@ export struct MenuSheet {
 }
 
 @Component
-export struct LinkMenu {
-  @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
-  @Prop url: string;
-  onOpen: () => void = () => {};
-  onOpenNewTab: () => void = () => {};
-  onCopy: () => void = () => {};
-  onDismiss: () => void = () => {};
-
-  build() {
-    Column() {
-      Column()
-        .layoutWeight(1)
-        .width('100%')
-        .backgroundColor(Theme.of(this.isDark).scrim)
-        .onClick(() => {
-          this.onDismiss();
-        })
-
-      Column() {
-        Text(this.url)
-          .fontSize(12)
-          .fontColor(Theme.of(this.isDark).textDim)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .padding({ left: 20, right: 20, top: 16, bottom: 12 })
-
-        Divider()
-          .color(Theme.of(this.isDark).border)
-          .strokeWidth(0.5)
-
-        Row({ space: 14 }) {
-          Image($r('app.media.ic_add'))
-            .width(20)
-            .height(20)
-            .fillColor(Theme.of(this.isDark).text)
-          Text('Open in new tab')
-            .fontSize(15)
-            .fontColor(Theme.of(this.isDark).text)
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 13, bottom: 13 })
-        .onClick(() => {
-          this.onOpenNewTab();
-        })
-
-        Row({ space: 14 }) {
-          Image($r('app.media.ic_globe'))
-            .width(20)
-            .height(20)
-            .fillColor(Theme.of(this.isDark).text)
-          Text('Open link')
-            .fontSize(15)
-            .fontColor(Theme.of(this.isDark).text)
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 13, bottom: 13 })
-        .onClick(() => {
-          this.onOpen();
-        })
-
-        Row({ space: 14 }) {
-          Image($r('app.media.ic_bookmarks'))
-            .width(20)
-            .height(20)
-            .fillColor(Theme.of(this.isDark).text)
-          Text('Copy link address')
-            .fontSize(15)
-            .fontColor(Theme.of(this.isDark).text)
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 13, bottom: 13 })
-        .onClick(() => {
-          this.onCopy();
-        })
-
-        Blank().height(14)
-      }
-      .width('100%')
-      .backgroundColor(Theme.of(this.isDark).surface)
-      .borderRadius({ topLeft: 20, topRight: 20 })
-    }
-    .width('100%')
-    .height('100%')
-  }
-}
-
-@Component
 export struct DialogHost {
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   request: DialogRequest = new DialogRequest(DialogKind.MESSAGE, '', '', () => {}, () => {});
   @State promptText: string = '';
-  onConfirm: (text: string) => void = () => {};
+  @State secondText: string = '';
+  onConfirm: (text: string, second: string) => void = () => {};
   onCancel: () => void = () => {};
 
   aboutToAppear(): void {
     this.promptText = this.request.defaultValue;
+    this.secondText = this.request.secondValue;
   }
 
   build() {
@@ -252,12 +183,37 @@ export struct DialogHost {
 
         if (this.request.kind === DialogKind.PROMPT) {
           TextInput({ text: this.promptText })
+            .id('promptText')
             .height(38)
             .backgroundColor(Theme.of(this.isDark).surfaceAlt)
             .fontColor(Theme.of(this.isDark).text)
             .borderRadius(8)
             .onChange((value: string) => {
               this.promptText = value;
+            })
+        }
+
+        if (this.request.kind === DialogKind.FORM) {
+          TextInput({ text: this.promptText, placeholder: this.request.firstLabel })
+            .id('formFirst')
+            .height(42)
+            .backgroundColor(Theme.of(this.isDark).surfaceAlt)
+            .fontColor(Theme.of(this.isDark).text)
+            .placeholderColor(Theme.of(this.isDark).textDim)
+            .borderRadius(8)
+            .onChange((value: string) => {
+              this.promptText = value;
+            })
+          TextInput({ text: this.secondText, placeholder: this.request.secondLabel })
+            .id('formSecond')
+            .type(this.request.secret ? InputType.Password : InputType.Normal)
+            .height(42)
+            .backgroundColor(Theme.of(this.isDark).surfaceAlt)
+            .fontColor(Theme.of(this.isDark).text)
+            .placeholderColor(Theme.of(this.isDark).textDim)
+            .borderRadius(8)
+            .onChange((value: string) => {
+              this.secondText = value;
             })
         }
 
@@ -277,7 +233,7 @@ export struct DialogHost {
             .fontColor(Theme.of(this.isDark).accent)
             .padding(10)
             .onClick(() => {
-              this.onConfirm(this.promptText);
+              this.onConfirm(this.promptText, this.secondText);
             })
         }
         .width('100%')
@@ -445,15 +401,16 @@ export struct Toast {
 @Component
 export struct SaveToGalleryBar {
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
-  @Prop target: DownloadTarget;
+  @ObjectLink target: DownloadRecord;
   @State private busy: boolean = false;
-  onDone: (message: string) => void = () => {};
+  /** Told whether the file is in the gallery now, and what to say. */
+  onDone: (saved: boolean, message: string) => void = () => {};
   onDismiss: () => void = () => {};
 
   build() {
     Row({ space: 12 }) {
       Column({ space: 2 }) {
-        Text(this.target.kind === DownloadKind.VIDEO ? 'Video downloaded' : 'Picture downloaded')
+        Text(Downloads.kindOf(this.target.name) === DownloadKind.VIDEO ? 'Video downloaded' : 'Picture downloaded')
           .fontSize(13)
           .fontColor(Theme.of(this.isDark).text)
         Text(this.target.name)
@@ -473,16 +430,16 @@ export struct SaveToGalleryBar {
             return;
           }
           if (result !== SaveButtonOnClickResult.SUCCESS) {
-            this.onDone('Could not get permission to save');
+            this.onDone(false, 'Could not get permission to save');
             return;
           }
           this.busy = true;
           Downloads.saveToGallery(this.target.path).then((saved: boolean) => {
             this.busy = false;
-            this.onDone(saved ? 'Saved to Gallery' : 'Could not save to Gallery');
+            this.onDone(saved, saved ? 'Saved to Gallery' : 'Could not save to Gallery');
           }).catch(() => {
             this.busy = false;
-            this.onDone('Could not save to Gallery');
+            this.onDone(false, 'Could not save to Gallery');
           });
         })
 

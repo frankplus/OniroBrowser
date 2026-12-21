@@ -11,6 +11,9 @@ const IPV4_RE: RegExp = new RegExp('^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$');
 const HOSTNAME_RE: RegExp = new RegExp('^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+(:\\d+)?(/.*)?$');
 /** Whitespace and control characters never belong in a well-formed link. */
 const UNSAFE_CHARS_RE: RegExp = new RegExp('[\\u0000-\\u0020\\u007f]');
+/** What the engine opens itself; links with any other scheme are for another app. */
+const ENGINE_SCHEMES: string[] = ['http', 'https', 'about', 'data', 'blob', 'javascript', 'file', 'filesystem', 'ws', 'wss',
+  'view-source', 'chrome', 'chrome-error', 'arkweb', 'devtools', 'resource', 'ftp'];
 const LOCALHOST_RE: RegExp = new RegExp('^localhost(:\\d+)?(/.*)?$');
 
 export class UrlUtils {
@@ -47,7 +50,41 @@ export class UrlUtils {
       }
       return 'https://' + input;
     }
-    return engine.queryUrl + encodeURIComponent(input);
+    return engine.searchUrl(input);
+  }
+
+  /** Scheme in lower case without the colon, or ''. */
+  static scheme(url: string): string {
+    const found: RegExpExecArray | null = SCHEME_RE.exec(url);
+    return found === null ? '' : found[0].substring(0, found[0].length - 1).toLowerCase();
+  }
+
+  /** True for mailto:, tel: and the like. */
+  static isForOtherApp(url: string): boolean {
+    const scheme: string = UrlUtils.scheme(url);
+    return scheme.length > 0 && !ENGINE_SCHEMES.includes(scheme);
+  }
+
+  /** The web page an Android intent: link names for when its app is missing, or ''. */
+  static intentFallback(url: string): string {
+    if (UrlUtils.scheme(url) !== 'intent') {
+      return '';
+    }
+    const found: RegExpExecArray | null = new RegExp('[#;]S\\.browser_fallback_url=([^;]*)').exec(url);
+    if (found === null) {
+      return '';
+    }
+    try {
+      return UrlUtils.externalUrl(decodeURIComponent(found[1]));
+    } catch (err) {
+      return '';
+    }
+  }
+
+  /** A web address with %s where the query goes. */
+  static isSearchTemplate(url: string): boolean {
+    // The query must not be able to choose the site.
+    return UrlUtils.externalUrl(url).length > 0 && url.includes('%s') && !UrlUtils.origin(url).includes('%s');
   }
 
   /** Host portion of a URL, or '' when there is none. */

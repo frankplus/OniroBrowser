@@ -10,10 +10,14 @@ import { abilityAccessCtrl, common, PermissionRequestResult, Permissions } from 
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BrowserTab } from '../model/BrowserTab';
 import { DialogKind, DialogRequest } from '../model/DialogRequest';
+import { PageMenu } from '../model/PageMenu';
 import { PageSecurity } from '../model/PageSecurity';
-import { SettingsKeys } from '../model/Settings';
+import { Settings, SettingsKeys } from '../model/Settings';
+import { Notice } from '../model/Sheet';
+import { SiteDecision, SiteKind, SitePermissions } from '../model/SitePermissions';
+import { DownloadController } from '../controller/DownloadController';
 import { Theme } from '../common/Theme';
-import { Downloads, DownloadTarget } from '../common/Downloads';
+import { External } from '../common/External';
 import { UrlUtils } from '../common/UrlUtils';
 import { UserAgent } from '../common/UserAgent';
 import { Logger } from '../common/Logger';
@@ -32,13 +36,12 @@ export struct WebTabView {
   onNewWindow: (targetUrl: string) => webview.WebviewController = () => new webview.WebviewController();
   onWindowExit: (tabId: number) => void = () => {};
   onActivateRequest: (tabId: number) => void = () => {};
-  onLinkMenu: (linkUrl: string) => void = () => {};
-  onOfferGallerySave: (target: DownloadTarget) => void = () => {};
-  private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
-
-  aboutToAppear(): void {
-    this.setupDownloads();
-  }
+  onPageMenu: (menu: PageMenu) => void = () => {};
+  /** Open an address in a new tab of the same kind, in front. */
+  onOpenTab: (url: string) => void = () => {};
+  onNotice: (notice: Notice) => void = () => {};
+  onFullscreen: (on: boolean, landscape: boolean) => void = () => {};
+  private askingOtherApp: boolean = false;
 
   onActiveChanged(): void {
     if (!this.tab.attached) {
@@ -67,42 +70,12 @@ export struct WebTabView {
     }
   }
 
-  private setupDownloads(): void {
-    this.downloadDelegate.onBeforeDownload((item: webview.WebDownloadItem) => {
-      const suggested: string = item.getSuggestedFileName();
-      const name: string = Downloads.safeName(
-        suggested.length > 0 ? suggested : UrlUtils.fileNameOf(item.getUrl(), 'download.bin'), 'download.bin');
-      const dir: string = Downloads.targetDir(Downloads.kindOf(name));
-      if (dir.length === 0) {
-        item.cancel();
-        this.onToast('Download failed: nowhere to put the file');
-        return;
-      }
-      item.start(Downloads.uniquePath(dir, name));
-      this.onToast('Downloading ' + name);
-    });
-    this.downloadDelegate.onDownloadFinish((item: webview.WebDownloadItem) => {
-      const target: DownloadTarget = Downloads.settle(item.getFullPath());
-      if (target.needsGallerySave) {
-        // A normal app can only reach the media library through a SaveButton tap.
-        this.onOfferGallerySave(target);
-      } else if (target.isPublic) {
-        this.onToast('Saved ' + target.name + ' to Downloads');
-      } else {
-        this.onToast('Saved ' + target.name + ' to the browser\'s files');
-      }
-    });
-    this.downloadDelegate.onDownloadFailed((item: webview.WebDownloadItem) => {
-      this.onToast('Download failed (' + item.getLastErrorCode() + ')');
-    });
-  }
-
   private applyControllerSettings(): void {
     const tab: BrowserTab = this.tab;
     tab.attached = true;
     try {
       tab.controller.setCustomUserAgent(UserAgent.current(this.desktopMode));
-      tab.controller.setDownloadDelegate(this.downloadDelegate);
+      tab.controller.setDownloadDelegate(DownloadController.shared().delegateFor(tab.incognito));
     } catch (err) {
       Logger.warn('controller setup: ' + (err as BusinessError).message);
     }
@@ -113,13 +86,50 @@ export struct WebTabView {
     }
   }
 
-  private requestSystemPermissions(resources: Array<string>, granted: () => void, denied: () => void): void {
+  /** Answer a site's request from what the user decided before, or ask and remember the answer. */
+  private askSite(origin: string, kinds: SiteKind[], question: string, grant: () => void, deny: () => void): void {
+    const site: string = UrlUtils.origin(origin);
+    const known: SiteDecision = SitePermissions.decide(site, kinds, this.tab.incognito);
+    if (known === SiteDecision.BLOCK) {
+      deny();
+      return;
+    }
+    const allow: () => void = (): void => this.requestSystemPermissions(kinds, grant, deny);
+    if (known === SiteDecision.ALLOW) {
+      allow();
+      return;
+    }
+    const remember: (decision: SiteDecision) => void = (decision: SiteDecision): void => {
+      if (this.tab.incognito) {
+        return;
+      }
+      for (const kind of kinds) {
+        SitePermissions.set(site, kind, decision);
+      }
+    };
+    const request: DialogRequest = new DialogRequest(DialogKind.PERMISSION, UrlUtils.shortHost(origin), question,
+      () => {
+        remember(SiteDecision.ALLOW);
+        allow();
+      },
+      () => {
+        remember(SiteDecision.BLOCK);
+        deny();
+      }, '', 'Allow', 'Block');
+    request.dismiss = deny;
+    this.onDialog(request);
+  }
+
+  /** A site can only use what the system lets the browser use. */
+  private requestSystemPermissions(kinds: SiteKind[], granted: () => void, denied: () => void): void {
     const needed: Permissions[] = [];
-    for (const resource of resources) {
-      if (resource === 'TYPE_VIDEO_CAPTURE') {
+    for (const kind of kinds) {
+      if (kind === SiteKind.CAMERA) {
         needed.push('ohos.permission.CAMERA');
-      } else if (resource === 'TYPE_AUDIO_CAPTURE') {
+      } else if (kind === SiteKind.MICROPHONE) {
         needed.push('ohos.permission.MICROPHONE');
+      } else if (kind === SiteKind.LOCATION) {
+        needed.push('ohos.permission.APPROXIMATELY_LOCATION', 'ohos.permission.LOCATION');
       }
     }
     if (needed.length === 0) {
@@ -133,24 +143,128 @@ export struct WebTabView {
     }
     const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
     atManager.requestPermissionsFromUser(context, needed).then((result: PermissionRequestResult) => {
-      const codes: Array<number> = result.authResults;
-      for (const code of codes) {
-        if (code !== 0) {
-          denied();
-          return;
-        }
+      // Approximate location without the precise one is an answer sites can use.
+      const refused: boolean = kinds.includes(SiteKind.LOCATION) ? result.authResults[0] !== 0 :
+        result.authResults.some((code: number) => code !== 0);
+      if (refused) {
+        this.onToast('The browser has no permission for this. You can change that in the system settings.');
+        denied();
+      } else {
+        granted();
       }
-      granted();
     }).catch((err: BusinessError) => {
       Logger.warn('permission request failed: ' + err.message);
       denied();
     });
   }
 
+  /** A link the engine cannot open. The user decides, and one question at a time is enough. */
+  private offerOtherApp(url: string): void {
+    if (this.askingOtherApp) {
+      return;
+    }
+    this.askingOtherApp = true;
+    const site: string = UrlUtils.shortHost(this.tab.url);
+    this.onDialog(new DialogRequest(DialogKind.CONFIRM, 'Open another app?',
+      (site.length > 0 ? site : 'This page') + ' wants to open this link in another app:\n' +
+        (url.length > 200 ? url.substring(0, 200) + '…' : url),
+      () => {
+        this.askingOtherApp = false;
+        External.openLink(url).then((opened: boolean) => {
+          const fallback: string = opened ? '' : UrlUtils.intentFallback(url);
+          if (fallback.length > 0) {
+            this.tab.navigate(fallback);
+          } else if (!opened) {
+            this.onToast('No app can open this link');
+          }
+        });
+      },
+      () => {
+        this.askingOtherApp = false;
+      }, '', 'Open', 'Cancel'));
+  }
+
+  private signIn(host: string, realm: string, handler: HttpAuthHandler): void {
+    const warning: string = UrlUtils.scheme(this.tab.url) === 'http' ?
+      '\nThe connection is not secure, so others on the network can read the password.' : '';
+    const request: DialogRequest = DialogRequest.form('Sign in to ' + host,
+      (realm.length > 0 ? 'The site says: "' + realm + '"' : 'This site asks for a user name and password.') + warning,
+      'Sign in', 'User name', '', 'Password', '',
+      (user: string, password: string) => {
+        handler.confirm(user, password);
+      },
+      () => handler.cancel());
+    request.secret = true;
+    this.onDialog(request);
+  }
+
+  private popupBlocked(targetUrl: string): void {
+    const site: string = UrlUtils.origin(this.tab.url);
+    Logger.info('blocked a pop-up the user did not ask for');
+    if (SitePermissions.get(site, SiteKind.POPUPS) === SiteDecision.BLOCK) {
+      return;
+    }
+    const incognito: boolean = this.tab.incognito;
+    this.onNotice(new Notice('Pop-up blocked on ' + UrlUtils.shortHost(site),
+      incognito || site.length === 0 ? 'Open' : 'Always allow', () => {
+        if (!incognito) {
+          SitePermissions.set(site, SiteKind.POPUPS, SiteDecision.ALLOW);
+        }
+        if (UrlUtils.externalUrl(targetUrl).length > 0) {
+          this.onOpenTab(targetUrl);
+        }
+      }));
+  }
+
+  /** Copy and paste stay with the system; these two know what the browser is. */
+  private textMenu: EditMenuOptions = {
+    onCreateMenu: (items: Array<TextMenuItem>): Array<TextMenuItem> => {
+      const kept: Array<TextMenuItem> = items.filter((item: TextMenuItem) =>
+        !item.id.equals(TextMenuItemId.SEARCH) && !item.id.equals(TextMenuItemId.SHARE));
+      return kept.concat([
+        { content: 'Search', id: TextMenuItemId.of('oniro_search') },
+        { content: 'Share', id: TextMenuItemId.of('oniro_share') }
+      ]);
+    },
+    onMenuItemClick: (item: TextMenuItem): boolean => {
+      const search: boolean = item.id.equals(TextMenuItemId.of('oniro_search'));
+      if (!search && !item.id.equals(TextMenuItemId.of('oniro_share'))) {
+        return false;
+      }
+      this.tab.selectedText().then((text: string) => {
+        if (text.length === 0) {
+          this.onToast('The selected text could not be read');
+        } else if (search) {
+          this.onOpenTab(Settings.engine().searchUrl(text));
+        } else {
+          External.shareText(text, this.tab.label()).then((message: string) => {
+            if (message.length > 0) {
+              this.onToast(message);
+            }
+          });
+        }
+      });
+      return true;
+    }
+  };
+
+  private static certificateProblem(error: SslError): string {
+    switch (error) {
+      case SslError.HostMismatch:
+        return 'was issued for a different site';
+      case SslError.DateInvalid:
+        return 'has expired or is not valid yet';
+      case SslError.Untrusted:
+        return 'was issued by an authority this device does not trust';
+      default:
+        return 'is not valid';
+    }
+  }
+
   build() {
     Stack() {
       if (this.tab.alive) {
-        Web({ src: this.tab.initialUrl, controller: this.tab.controller })
+        Web({ src: this.tab.initialUrl, controller: this.tab.controller, incognitoMode: this.tab.incognito })
           .width('100%')
           .height('100%')
           .javaScriptAccess(this.jsEnabled)
@@ -173,6 +287,7 @@ export struct WebTabView {
           .textZoomRatio(this.textZoom)
           .darkMode(this.isDark ? WebDarkMode.On : WebDarkMode.Off)
           .forceDarkAccess(this.isDark)
+          .editMenuOptions(this.textMenu)
           .onControllerAttached(() => {
             this.applyControllerSettings();
           })
@@ -205,7 +320,7 @@ export struct WebTabView {
             } catch (err) {
               Logger.warn('getTitle: ' + (err as BusinessError).message);
             }
-            if (!UrlUtils.isHome(event.url) && this.tab.errorText.length === 0) {
+            if (this.tab.errorText.length === 0) {
               this.onVisit(event.url, this.tab.title);
             }
           })
@@ -230,6 +345,31 @@ export struct WebTabView {
               this.tab.errorText = event.error.getErrorInfo() + ' (' + event.error.getErrorCode() + ')';
               this.tab.loading = false;
             }
+          })
+          .onLoadIntercept((event) => {
+            const url: string = event.data.getRequestUrl();
+            if (!UrlUtils.isForOtherApp(url)) {
+              return false;
+            }
+            // Frames inside a page, often advertisements, may only ask after a tap.
+            if (event.data.isMainFrame() || event.data.isRequestGesture()) {
+              this.offerOtherApp(url);
+            }
+            return true;
+          })
+          .onHttpAuthRequest((event) => {
+            this.signIn(event.host, event.realm, event.handler);
+            return true;
+          })
+          .onFullScreenEnter((event) => {
+            this.tab.leaveFullscreen = (): void => event.handler.exitFullScreen();
+            // Without a size it is not a video; then the page keeps the way the phone is held.
+            const width: number = event.videoWidth ?? 0;
+            this.onFullscreen(true, width > 0 && width > (event.videoHeight ?? 0));
+          })
+          .onFullScreenExit(() => {
+            this.tab.leaveFullscreen = undefined;
+            this.onFullscreen(false, false);
           })
           .onRenderExited(() => {
             this.tab.loading = false;
@@ -268,8 +408,8 @@ export struct WebTabView {
             }
             const url: string = event.url;
             this.onDialog(new DialogRequest(DialogKind.SSL, 'Connection is not private',
-              UrlUtils.shortHost(url) + ' presented an invalid certificate (error ' + event.error +
-                '). Continue anyway?',
+              'The certificate of ' + UrlUtils.shortHost(url) + ' ' + WebTabView.certificateProblem(event.error) +
+                '. Somebody may be posing as the site to read what you send. Continue only if you know why.',
               () => event.handler.handleConfirm(), () => event.handler.handleCancel(), '', 'Continue', 'Go back'));
           })
           .onDataResubmitted((event) => {
@@ -281,19 +421,20 @@ export struct WebTabView {
           .onPermissionRequest((event) => {
             const origin: string = event.request.getOrigin();
             const resources: Array<string> = event.request.getAccessibleResource();
-            this.onDialog(new DialogRequest(DialogKind.PERMISSION, UrlUtils.shortHost(origin),
-              'Allow access to ' + WebTabView.describeResources(resources) + '?',
-              () => {
-                this.requestSystemPermissions(resources, () => event.request.grant(resources),
-                  () => event.request.deny());
-              },
-              () => event.request.deny(), '', 'Allow', 'Block'));
+            const kinds: SiteKind[] = [];
+            for (const resource of resources) {
+              const kind: SiteKind | undefined = SitePermissions.kindOf(resource);
+              if (kind !== undefined) {
+                kinds.push(kind);
+              }
+            }
+            this.askSite(origin, kinds, 'Allow access to ' + WebTabView.describeResources(resources) + '?',
+              () => event.request.grant(resources), () => event.request.deny());
           })
           .onGeolocationShow((event) => {
-            this.onDialog(new DialogRequest(DialogKind.PERMISSION, UrlUtils.shortHost(event.origin),
-              'Share your location with this site?',
+            this.askSite(event.origin, [SiteKind.LOCATION], 'Share your location with this site?',
               () => event.geolocation.invoke(event.origin, true, false),
-              () => event.geolocation.invoke(event.origin, false, false), '', 'Allow', 'Block'));
+              () => event.geolocation.invoke(event.origin, false, false));
           })
           .onDownloadStart((event) => {
             Logger.info('legacy download start: ' + event.url);
@@ -310,20 +451,22 @@ export struct WebTabView {
           })
           .onContextMenuShow((event) => {
             const link: string = event.param.getLinkUrl();
-            if (link.length === 0) {
-              // Text selection and image menus stay with the engine.
+            const picture: string = event.param.getMediaType() === ContextMenuMediaType.Image ?
+              event.param.getSourceUrl() : '';
+            if (link.length === 0 && picture.length === 0) {
+              // Selected text and input fields stay with the engine.
               return false;
             }
-            this.onLinkMenu(link);
-            event.result.closeContextMenu();
+            this.onPageMenu(new PageMenu(link, picture, () => event.result.copyImage(),
+              () => event.result.closeContextMenu()));
             return true;
           })
           .onWindowNew((event) => {
-            if (!event.isUserTrigger) {
+            if (!event.isUserTrigger &&
+              SitePermissions.get(UrlUtils.origin(this.tab.url), SiteKind.POPUPS) !== SiteDecision.ALLOW) {
               // The page stays blocked until it gets an answer; null means no window.
               event.handler.setWebController(null);
-              Logger.info('blocked a pop-up the user did not ask for');
-              this.onToast('Pop-up blocked');
+              this.popupBlocked(event.targetUrl);
               return;
             }
             event.handler.setWebController(this.onNewWindow(event.targetUrl));

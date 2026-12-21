@@ -72,6 +72,23 @@ export default function dialogQueueTest() {
       expect(front(queue)).assertEqual('other');
     });
 
+    it('backAndAClosedTabAreNoAnswer', 0, () => {
+      const log: string[] = [];
+      const queue: DialogQueue = new DialogQueue();
+      queue.setActiveTab(1);
+      for (const name of ['a', 'b', 'c']) {
+        const request: DialogRequest = ask(name, log);
+        request.dismiss = (): void => {
+          log.push(name + ':dismissed');
+        };
+        queue.enqueue(1, request);
+      }
+      queue.cancel(queue.shown[0]);
+      queue.cancelShown();
+      queue.cancelForTab(1);
+      expect(log.join(' ')).assertEqual('a:cancel b:dismissed c:dismissed');
+    });
+
     it('aFailingHandlerDoesNotJamTheQueue', 0, () => {
       const log: string[] = [];
       const queue: DialogQueue = new DialogQueue();

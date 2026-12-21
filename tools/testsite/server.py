@@ -12,6 +12,7 @@ report and serves them all at /reports, so a script can check a result that is
 visible only inside a page. The server listens on this machine only.
 """
 import argparse
+import base64
 import json
 import os
 import ssl
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 REPORTS = []
 REQUESTS = []
+SENT = [0]  # bytes of files, to tell a resumed download from one that started over
 
 STYLE = """<meta name=viewport content="width=device-width,initial-scale=1">
 <style>body{font:18px sans-serif;margin:16px}button,a.b,input,select{display:block;width:100%;box-sizing:border-box;
@@ -52,9 +54,17 @@ navigator.mediaDevices.getUserMedia({video:true}).then(()=>report('cam','ok'),e=
 <script>setTimeout(()=>report('unasked',!!window.open('/page/4')),500)</script>""",
     "downloads": """<h1>Downloads</h1>
 <a class=b href="/file/small.txt?size=2000">Small text</a>
-<a class=b href="/file/slow.bin?size=5000000&rate=500000">5 MB at 500 kB/s</a>
+<a class=b href="/file/slow.bin?size=5000000&rate=50000">5 MB, slowly</a>
 <a class=b href="/file/picture.png?size=0">Picture</a>
 <a class=b href="/file/broken.bin?size=100000&cut=50000">Connection lost half way</a>""",
+    "picture": """<h1>Picture</h1><img id=i src="/picture.png" style="width:100%">""",
+    "links": """<h1>Links</h1><a class=b href="/page/2">Plain link</a>
+<a class=b href="mailto:someone@example.org">Mail link</a><a class=b href="oniro-nothing:x">Unknown app</a>
+<p style="font-size:30px">Selectable</p>
+<iframe src="data:text/html,<script>location='oniro-frame:x'</script>" hidden></iframe>""",
+    "permission": """<h1>Permission</h1>
+<button onclick="navigator.mediaDevices.getUserMedia({video:true}).then(s=>{s.getTracks()[0].stop();report('cam','ok')},
+e=>report('cam',e.name))">Ask for the camera</button>""",
     "upload": """<h1>Upload</h1><input id=f type=file multiple>
 <script>f.onchange=()=>report('upload',[...f.files].map(x=>x.name+':'+x.size).join(','))</script>""",
     "media": """<h1>Media</h1>
@@ -154,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         query = parse_qs(url.query)
         name = url.path.strip("/")
-        REQUESTS.append({"path": self.path, "ua": self.headers.get("User-Agent"), "cookie": self.headers.get("Cookie")})
+        REQUESTS.append({"path": self.path, "ua": self.headers.get("User-Agent"), "cookie": self.headers.get("Cookie"), "range": self.headers.get("Range")})
         if name == "":
             links = "".join(f'<a class=b href="/{page}">{page}</a>' for page in PAGES)
             self.send(f"<title>Test site</title>{STYLE}<h1>Test site</h1>{links}"
@@ -164,6 +174,12 @@ class Handler(BaseHTTPRequestHandler):
         elif name.startswith("page/"):
             n = int(name[5:])
             self.send(f'<title>Page {n}</title>{STYLE}<h1>Page {n}</h1><a class=b href="/page/{n + 1}">Next page</a>')
+        elif name == "auth":
+            if self.headers.get("Authorization") == "Basic " + base64.b64encode(b"user:secret").decode():
+                self.send(f"<title>Signed in</title>{STYLE}<h1>Signed in</h1>")
+            else:
+                self.send(f"<title>Refused</title>{STYLE}<h1>Refused</h1>", status=401,
+                          headers=[("WWW-Authenticate", 'Basic realm="Test realm"')])
         elif name == "third":
             self.send("third party", headers=[("Set-Cookie", "third=1; SameSite=None; Secure; Max-Age=86400")])
         elif name == "counter":
@@ -173,7 +189,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(tone(), "audio/wav")
         elif name in ("reports", "requests"):
             self.send(json.dumps(REPORTS if name == "reports" else REQUESTS), "application/json")
+        elif name == "sent":
+            self.send(str(SENT[0]), "text/plain")
         elif name == "clear":
+            SENT[0] = 0
             REPORTS.clear()
             REQUESTS.clear()
             self.send("ok", "text/plain")
@@ -209,7 +228,12 @@ class Handler(BaseHTTPRequestHandler):
             if cut and at >= cut:
                 self.close_connection = True
                 return
-            self.wfile.write(body[at:at + step])
+            try:
+                self.wfile.write(body[at:at + step])
+                SENT[0] += len(body[at:at + step])
+            except (BrokenPipeError, ConnectionResetError):  # paused or cancelled
+                self.close_connection = True
+                return
             if rate:
                 time.sleep(0.1)
 

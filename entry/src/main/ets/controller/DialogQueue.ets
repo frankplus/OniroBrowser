@@ -41,9 +41,9 @@ export class DialogQueue {
     return this.shown.length > 0;
   }
 
-  confirm(request: DialogRequest, text: string): void {
+  confirm(request: DialogRequest, text: string, second: string = ''): void {
     if (this.take(request)) {
-      DialogQueue.answer((): void => request.confirm(text));
+      DialogQueue.answer((): void => request.confirm(text, second));
     }
     this.refresh();
   }
@@ -58,7 +58,11 @@ export class DialogQueue {
   /** Back gesture: dismiss what is on screen. */
   cancelShown(): void {
     if (this.shown.length > 0) {
-      this.cancel(this.shown[0]);
+      const request: DialogRequest = this.shown[0];
+      if (this.take(request)) {
+        DialogQueue.dismiss(request);
+      }
+      this.refresh();
     }
   }
 
@@ -67,9 +71,14 @@ export class DialogQueue {
     const gone: QueuedDialog[] = this.waiting.filter((item: QueuedDialog) => item.tabId === tabId);
     this.waiting = this.waiting.filter((item: QueuedDialog) => item.tabId !== tabId);
     for (const item of gone) {
-      DialogQueue.answer((): void => item.request.cancel());
+      DialogQueue.dismiss(item.request);
     }
     this.refresh();
+  }
+
+  private static dismiss(request: DialogRequest): void {
+    const action: () => void = request.dismiss ?? request.cancel;
+    DialogQueue.answer((): void => action());
   }
 
   private take(request: DialogRequest): boolean {

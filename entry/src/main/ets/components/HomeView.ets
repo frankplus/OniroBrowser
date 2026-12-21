@@ -160,6 +160,42 @@ struct HomeView {
   }
 }
 
+/** Start page of an incognito tab: says what it does and what it does not. */
+@Component
+struct IncognitoHome {
+  onFocusOmnibox: () => void = () => {};
+
+  build() {
+    Column({ space: 16 }) {
+      Image($r('app.media.ic_incognito'))
+        .width(48)
+        .height(48)
+        .fillColor(Theme.of(true).textDim)
+      Text('Incognito tab')
+        .fontSize(22)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Theme.of(true).text)
+      Text('The browser keeps no history, cookies or site data from this tab after you close your incognito tabs. ' +
+        'Files you download and bookmarks you add stay.')
+        .fontSize(14)
+        .lineHeight(21)
+        .fontColor(Theme.of(true).textDim)
+      Text('Websites, your employer or school, and your internet provider can still see what you visit.')
+        .fontSize(14)
+        .lineHeight(21)
+        .fontColor(Theme.of(true).textDim)
+    }
+    .width('100%')
+    .height('100%')
+    .padding(32)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(Theme.of(true).bg)
+    .onClick(() => {
+      this.onFocusOmnibox();
+    })
+  }
+}
+
 /** Shows the start page while the front tab has no page. Watches the tab itself: the shell only sees tabs change. */
 @Component
 export struct HomeLayer {
@@ -168,7 +204,9 @@ export struct HomeLayer {
   onFocusOmnibox: () => void = () => {};
 
   build() {
-    if (this.tab.isHome) {
+    if (this.tab.isHome && this.tab.incognito) {
+      IncognitoHome({ onFocusOmnibox: this.onFocusOmnibox })
+    } else if (this.tab.isHome) {
       HomeView({
         onOpen: this.onOpen,
         onFocusOmnibox: this.onFocusOmnibox

@@ -2,13 +2,14 @@
  * Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
  * SPDX-License-Identifier: Apache-2.0
  *
- * Persistence layer: history and bookmarks live in a relational store,
- * settings and the restorable session live in preferences.
+ * Persistence layer: opens the database and brings it up to date, and holds
+ * the history. Settings and the restorable session live in preferences.
+ * Bookmarks, downloads and site permissions have stores of their own.
  */
 import { relationalStore, preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { BookmarkEntry, HistoryEntry, SessionRecord } from '../common/Types';
+import { HistoryEntry, SessionRecord } from '../common/Types';
 import { SessionPlan } from './SessionPlan';
 import { Logger } from '../common/Logger';
 
@@ -18,6 +19,23 @@ const CREATE_HISTORY: string = 'CREATE TABLE IF NOT EXISTS history (' +
 const CREATE_HISTORY_INDEX: string = 'CREATE UNIQUE INDEX IF NOT EXISTS idx_history_url ON history(url)';
 const CREATE_BOOKMARKS: string = 'CREATE TABLE IF NOT EXISTS bookmarks (' +
   'id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE, title TEXT, created INTEGER NOT NULL)';
+/**
+ * What to run to get from one version of the database to the next. Version 0
+ * is the one 1.0.1 left behind, which never set a version. Only ever append.
+ */
+const UPGRADES: string[][] = [
+  [
+    'ALTER TABLE bookmarks ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 0',
+    'CREATE TABLE bookmark_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
+      'parent_id INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, created INTEGER NOT NULL)',
+    'CREATE TABLE downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, name TEXT NOT NULL, ' +
+      'path TEXT NOT NULL, total INTEGER NOT NULL, received INTEGER NOT NULL, state INTEGER NOT NULL, ' +
+      'place INTEGER NOT NULL, error INTEGER NOT NULL, created INTEGER NOT NULL, resume BLOB)',
+    'CREATE TABLE site_permissions (origin TEXT NOT NULL, kind TEXT NOT NULL, decision INTEGER NOT NULL, ' +
+      'PRIMARY KEY (origin, kind))',
+    'CREATE INDEX idx_history_time ON history(visit_time)'
+  ]
+];
 
 const PREF_STORE: string = 'browser_prefs';
 const KEY_SESSION: string = 'session';
@@ -35,16 +53,45 @@ export class BrowserStore {
     if (BrowserStore.rdb !== undefined) {
       return;
     }
+    BrowserStore.rdb = await BrowserStore.open(context, 'browser.db');
+    Logger.info('store ready');
+  }
+
+  /** Open a database with the current tables, whatever version it was left in. */
+  static async open(context: common.Context, name: string): Promise<relationalStore.RdbStore> {
     const config: relationalStore.StoreConfig = {
-      name: 'browser.db',
+      name: name,
       securityLevel: relationalStore.SecurityLevel.S1
     };
     const store: relationalStore.RdbStore = await relationalStore.getRdbStore(context, config);
     await store.executeSql(CREATE_HISTORY);
     await store.executeSql(CREATE_HISTORY_INDEX);
     await store.executeSql(CREATE_BOOKMARKS);
-    BrowserStore.rdb = store;
-    Logger.info('store ready');
+    await BrowserStore.upgrade(store);
+    return store;
+  }
+
+  /** Each step commits with its version number, so a crash half way starts that step again. */
+  private static async upgrade(store: relationalStore.RdbStore): Promise<void> {
+    for (let version = store.version; version < UPGRADES.length; version++) {
+      store.beginTransaction();
+      try {
+        for (const sql of UPGRADES[version]) {
+          await store.executeSql(sql);
+        }
+        store.version = version + 1;
+        store.commit();
+        Logger.info('database upgraded to version ' + (version + 1));
+      } catch (err) {
+        store.rollBack();
+        throw err as Error;
+      }
+    }
+  }
+
+  /** The open database, for the other stores. Undefined until init is through. */
+  static database(): relationalStore.RdbStore | undefined {
+    return BrowserStore.rdb;
   }
 
   static isReady(): boolean {
@@ -112,10 +159,21 @@ export class BrowserStore {
   }
 
   static async searchHistory(query: string, limit: number): Promise<HistoryEntry[]> {
-    const like: string = '%' + query + '%';
-    return BrowserStore.readHistory(
-      'SELECT * FROM history WHERE url LIKE ? OR title LIKE ? ORDER BY visit_count DESC, visit_time DESC LIMIT ?',
-      [like, like, limit]);
+    const like: string = BrowserStore.pattern(query);
+    return BrowserStore.readHistory('SELECT * FROM history WHERE url LIKE ? ESCAPE \'!\' OR title LIKE ? ESCAPE \'!\' ' +
+      'ORDER BY visit_count DESC, visit_time DESC LIMIT ?', [like, like, limit]);
+  }
+
+  /** Matches in the order they were visited, for the history view. */
+  static async historyMatching(query: string, limit: number): Promise<HistoryEntry[]> {
+    const like: string = BrowserStore.pattern(query);
+    return BrowserStore.readHistory('SELECT * FROM history WHERE url LIKE ? ESCAPE \'!\' OR title LIKE ? ESCAPE \'!\' ' +
+      'ORDER BY visit_time DESC LIMIT ?', [like, like, limit]);
+  }
+
+  /** Text to look for anywhere, with the wildcards of LIKE taken literally. */
+  static pattern(query: string): string {
+    return '%' + query.replace(new RegExp('[!%_]', 'g'), '!$&') + '%';
   }
 
   static async topSites(limit: number): Promise<HistoryEntry[]> {
@@ -131,72 +189,13 @@ export class BrowserStore {
     await store.executeSql('DELETE FROM history WHERE id = ?', [id]);
   }
 
-  static async clearHistory(): Promise<void> {
+  /** Forget the pages last visited at or after this time; 0 forgets everything. */
+  static async clearHistory(since: number = 0): Promise<void> {
     const store: relationalStore.RdbStore | undefined = BrowserStore.rdb;
     if (store === undefined) {
       return;
     }
-    await store.executeSql('DELETE FROM history');
-  }
-
-  // -------------------------------------------------------------- bookmarks
-
-  static async bookmarks(): Promise<BookmarkEntry[]> {
-    const store: relationalStore.RdbStore | undefined = BrowserStore.rdb;
-    const out: BookmarkEntry[] = [];
-    if (store === undefined) {
-      return out;
-    }
-    try {
-      const rs: relationalStore.ResultSet = await store.querySql('SELECT * FROM bookmarks ORDER BY created DESC', []);
-      const iId: number = rs.getColumnIndex('id');
-      const iUrl: number = rs.getColumnIndex('url');
-      const iTitle: number = rs.getColumnIndex('title');
-      const iCreated: number = rs.getColumnIndex('created');
-      while (rs.goToNextRow()) {
-        out.push(new BookmarkEntry(rs.getLong(iId), rs.getString(iUrl), rs.getString(iTitle), rs.getLong(iCreated)));
-      }
-      rs.close();
-    } catch (err) {
-      Logger.error('bookmarks query failed: ' + (err as BusinessError).message);
-    }
-    return out;
-  }
-
-  static async isBookmarked(url: string): Promise<boolean> {
-    const store: relationalStore.RdbStore | undefined = BrowserStore.rdb;
-    if (store === undefined || url.length === 0) {
-      return false;
-    }
-    const rs: relationalStore.ResultSet = await store.querySql('SELECT id FROM bookmarks WHERE url = ?', [url]);
-    const found: boolean = rs.goToFirstRow();
-    rs.close();
-    return found;
-  }
-
-  static async addBookmark(url: string, title: string): Promise<void> {
-    const store: relationalStore.RdbStore | undefined = BrowserStore.rdb;
-    if (store === undefined || url.length === 0) {
-      return;
-    }
-    const row: relationalStore.ValuesBucket = {
-      'url': url,
-      'title': title.length > 0 ? title : url,
-      'created': new Date().getTime()
-    };
-    try {
-      await store.insert('bookmarks', row);
-    } catch (err) {
-      Logger.error('addBookmark failed: ' + (err as BusinessError).message);
-    }
-  }
-
-  static async removeBookmark(url: string): Promise<void> {
-    const store: relationalStore.RdbStore | undefined = BrowserStore.rdb;
-    if (store === undefined) {
-      return;
-    }
-    await store.executeSql('DELETE FROM bookmarks WHERE url = ?', [url]);
+    await store.executeSql('DELETE FROM history WHERE visit_time >= ?', [since]);
   }
 
   // ------------------------------------------------------- settings/session

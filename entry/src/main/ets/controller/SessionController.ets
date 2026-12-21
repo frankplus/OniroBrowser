@@ -66,7 +66,7 @@ export class SessionController {
     const items: SessionTabRecord[] = [];
     let activeIndex: number = 0;
     for (const tab of tabs.tabs) {
-      if (tab.isHome || tab.url.length === 0) {
+      if (tab.isHome || tab.url.length === 0 || tab.incognito) {
         continue;
       }
       if (tab.id === tabs.active.id) {

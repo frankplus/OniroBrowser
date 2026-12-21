@@ -26,6 +26,7 @@ export struct TopBar {
   onEditingStart: () => void = () => {};
   onCancelEdit: () => void = () => {};
   onStopOrReload: () => void = () => {};
+  onSiteInfo: () => void = () => {};
   private inputController: TextInputController = new TextInputController();
 
   /** Dropping out of edit mode also dismisses the soft keyboard. */
@@ -42,11 +43,30 @@ export struct TopBar {
           Image(this.editing ? $r('app.media.ic_search') : ChromeStyles.securityIcon(this.tab.shownSecurity()))
             .width(15)
             .height(15)
-            .fillColor(this.editing ? Theme.of(this.isDark).textDim :
-              ChromeStyles.securityColor(this.tab.shownSecurity(), Theme.of(this.isDark)))
+            .fillColor(this.editing ? Theme.of(this.isDark || this.tab.incognito).textDim :
+              ChromeStyles.securityColor(this.tab.shownSecurity(), Theme.of(this.isDark || this.tab.incognito)))
             .id('security' + this.tab.shownSecurity())
             .accessibilityText(ChromeStyles.securityLabel(this.tab.shownSecurity()))
             .margin({ left: 12 })
+            .responseRegion({ x: -12, y: -12, width: 39, height: 39 })
+            .onClick(() => {
+              if (!this.editing && !this.tab.isHome) {
+                this.onSiteInfo();
+              }
+            })
+          if (!this.editing && this.tab.shownSecurity() === PageSecurity.CERT_EXCEPTION) {
+            Text('Not secure')
+              .fontSize(12)
+              .fontColor(Theme.of(this.isDark || this.tab.incognito).danger)
+          }
+          if (this.tab.incognito) {
+            Image($r('app.media.ic_incognito'))
+              .id('incognitoBadge')
+              .width(15)
+              .height(15)
+              .fillColor(Theme.of(true).textDim)
+              .accessibilityText('Incognito tab')
+          }
 
           TextInput({ text: this.nav.text, placeholder: 'Search or enter address',
             controller: this.inputController })
@@ -57,9 +77,9 @@ export struct TopBar {
             .borderRadius(0)
             .backgroundColor(Color.Transparent)
             .fontSize(15)
-            .fontColor(Theme.of(this.isDark).text)
-            .placeholderColor(Theme.of(this.isDark).textDim)
-            .caretColor(Theme.of(this.isDark).accent)
+            .fontColor(Theme.of(this.isDark || this.tab.incognito).text)
+            .placeholderColor(Theme.of(this.isDark || this.tab.incognito).textDim)
+            .caretColor(Theme.of(this.isDark || this.tab.incognito).accent)
             .enterKeyType(EnterKeyType.Go)
             .selectAll(true)
             .maxLines(1)
@@ -78,7 +98,7 @@ export struct TopBar {
             Image($r('app.media.ic_close'))
               .width(16)
               .height(16)
-              .fillColor(Theme.of(this.isDark).textDim)
+              .fillColor(Theme.of(this.isDark || this.tab.incognito).textDim)
               .margin({ right: 10 })
               .onClick(() => {
                 this.nav.text = '';
@@ -88,13 +108,13 @@ export struct TopBar {
         }
         .layoutWeight(1)
         .height(38)
-        .backgroundColor(Theme.of(this.isDark).surfaceAlt)
+        .backgroundColor(Theme.of(this.isDark || this.tab.incognito).surfaceAlt)
         .borderRadius(19)
 
         if (this.editing) {
           Text('Cancel')
             .fontSize(14)
-            .fontColor(Theme.of(this.isDark).accent)
+            .fontColor(Theme.of(this.isDark || this.tab.incognito).accent)
             .padding({ left: 4, right: 4 })
             .onClick(() => {
               this.onCancelEdit();
@@ -103,7 +123,7 @@ export struct TopBar {
           Image(this.tab.loading ? $r('app.media.ic_close') : $r('app.media.ic_reload'))
             .width(Metrics.ICON)
             .height(Metrics.ICON)
-            .fillColor(Theme.of(this.isDark).text)
+            .fillColor(Theme.of(this.isDark || this.tab.incognito).text)
             .onClick(() => {
               this.onStopOrReload();
             })
@@ -119,7 +139,7 @@ export struct TopBar {
         Row()
           .width(this.tab.progress + '%')
           .height(2)
-          .backgroundColor(Theme.of(this.isDark).accent)
+          .backgroundColor(Theme.of(this.isDark || this.tab.incognito).accent)
       }
       .width('100%')
       .height(2)
@@ -127,7 +147,7 @@ export struct TopBar {
       .visibility(this.tab.loading && this.tab.progress < 100 ? Visibility.Visible : Visibility.Hidden)
     }
     .width('100%')
-    .backgroundColor(Theme.of(this.isDark).chrome)
+    .backgroundColor(Theme.of(this.isDark || this.tab.incognito).chrome)
   }
 }
 
@@ -150,8 +170,8 @@ export struct BottomBar {
         Image($r('app.media.ic_back'))
           .width(Metrics.ICON)
           .height(Metrics.ICON)
-          .fillColor(this.tab.canBack || !this.tab.isHome ? Theme.of(this.isDark).text :
-            Theme.of(this.isDark).border)
+          .fillColor(this.tab.canBack || !this.tab.isHome ? Theme.of(this.isDark || this.tab.incognito).text :
+            Theme.of(this.isDark || this.tab.incognito).border)
       }
       .layoutWeight(1)
       .height(Metrics.TOOLBAR_HEIGHT)
@@ -166,7 +186,7 @@ export struct BottomBar {
         Image($r('app.media.ic_forward'))
           .width(Metrics.ICON)
           .height(Metrics.ICON)
-          .fillColor(this.tab.canForward ? Theme.of(this.isDark).text : Theme.of(this.isDark).border)
+          .fillColor(this.tab.canForward ? Theme.of(this.isDark || this.tab.incognito).text : Theme.of(this.isDark || this.tab.incognito).border)
       }
       .layoutWeight(1)
       .height(Metrics.TOOLBAR_HEIGHT)
@@ -181,7 +201,7 @@ export struct BottomBar {
         Image($r('app.media.ic_home'))
           .width(Metrics.ICON)
           .height(Metrics.ICON)
-          .fillColor(this.tab.isHome ? Theme.of(this.isDark).accent : Theme.of(this.isDark).text)
+          .fillColor(this.tab.isHome ? Theme.of(this.isDark || this.tab.incognito).accent : Theme.of(this.isDark || this.tab.incognito).text)
       }
       .layoutWeight(1)
       .height(Metrics.TOOLBAR_HEIGHT)
@@ -196,12 +216,12 @@ export struct BottomBar {
             .id('tabCount')
             .fontSize(12)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Theme.of(this.isDark).text)
+            .fontColor(Theme.of(this.isDark || this.tab.incognito).text)
         }
         .width(23)
         .height(23)
         .borderRadius(7)
-        .border({ width: 2, color: Theme.of(this.isDark).text })
+        .border({ width: 2, color: Theme.of(this.isDark || this.tab.incognito).text })
       }
       .layoutWeight(1)
       .height(Metrics.TOOLBAR_HEIGHT)
@@ -214,7 +234,7 @@ export struct BottomBar {
         Image($r('app.media.ic_menu'))
           .width(Metrics.ICON)
           .height(Metrics.ICON)
-          .fillColor(Theme.of(this.isDark).text)
+          .fillColor(Theme.of(this.isDark || this.tab.incognito).text)
       }
       .layoutWeight(1)
       .height(Metrics.TOOLBAR_HEIGHT)
@@ -225,8 +245,8 @@ export struct BottomBar {
     }
     .width('100%')
     .height(Metrics.TOOLBAR_HEIGHT)
-    .backgroundColor(Theme.of(this.isDark).chrome)
-    .border({ width: { top: 0.5 }, color: Theme.of(this.isDark).border })
+    .backgroundColor(Theme.of(this.isDark || this.tab.incognito).chrome)
+    .border({ width: { top: 0.5 }, color: Theme.of(this.isDark || this.tab.incognito).border })
   }
 }
 
@@ -296,6 +316,7 @@ export struct OverlayHeader {
   @Prop title: string;
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   actionIcon: Resource | undefined = undefined;
+  actionLabel: string = '';
   onClose: () => void = () => {};
   onAction: () => void = () => {};
 
@@ -319,6 +340,8 @@ export struct OverlayHeader {
           .width(20)
           .height(20)
           .fillColor(Theme.of(this.isDark).textDim)
+          .accessibilityText(this.actionLabel)
+          .id('overlayAction')
           .onClick(() => {
             this.onAction();
           })

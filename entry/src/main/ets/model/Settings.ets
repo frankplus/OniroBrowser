@@ -5,7 +5,9 @@
  * Settings are mirrored into AppStorage so the UI reacts to them, and
  * written back to preferences so they survive a restart.
  */
-import { SEARCH_ENGINES, SearchEngine } from '../common/Types';
+import { CUSTOM_ENGINE, SEARCH_ENGINES, SearchEngine } from '../common/Types';
+import { UrlUtils } from '../common/UrlUtils';
+import { PermissionStore } from './PermissionStore';
 import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -14,6 +16,9 @@ import { Logger } from '../common/Logger';
 
 export class SettingsKeys {
   static readonly ENGINE: string = 'engineIndex';
+  static readonly CUSTOM_ENGINE_NAME: string = 'customEngineName';
+  static readonly CUSTOM_ENGINE_URL: string = 'customEngineUrl';
+  static readonly SEARCH_SUGGESTIONS: string = 'searchSuggestions';
   static readonly DESKTOP: string = 'desktopMode';
   static readonly THEME: string = 'themeMode'; // 0 system, 1 light, 2 dark
   static readonly JS: string = 'jsEnabled';
@@ -34,6 +39,10 @@ export class Settings {
       .catch((err: BusinessError) => {
         Logger.error('store init failed: ' + err.message);
       })
+      .then(() => PermissionStore.load())
+      .catch((err: BusinessError) => {
+        Logger.error('site permissions load failed: ' + err.message);
+      })
       .then(() => Settings.load())
       .catch((err: BusinessError) => {
         Logger.error('settings load failed: ' + err.message);
@@ -47,6 +56,12 @@ export class Settings {
 
   private static async load(): Promise<void> {
     AppStorage.setOrCreate(SettingsKeys.ENGINE, await BrowserStore.getNumber(SettingsKeys.ENGINE, 0));
+    AppStorage.setOrCreate(SettingsKeys.CUSTOM_ENGINE_NAME,
+      await BrowserStore.getString(SettingsKeys.CUSTOM_ENGINE_NAME, ''));
+    AppStorage.setOrCreate(SettingsKeys.CUSTOM_ENGINE_URL,
+      await BrowserStore.getString(SettingsKeys.CUSTOM_ENGINE_URL, ''));
+    AppStorage.setOrCreate(SettingsKeys.SEARCH_SUGGESTIONS,
+      await BrowserStore.getBool(SettingsKeys.SEARCH_SUGGESTIONS, false));
     AppStorage.setOrCreate(SettingsKeys.DESKTOP, await BrowserStore.getBool(SettingsKeys.DESKTOP, false));
     AppStorage.setOrCreate(SettingsKeys.THEME, await BrowserStore.getNumber(SettingsKeys.THEME, 0));
     AppStorage.setOrCreate(SettingsKeys.JS, await BrowserStore.getBool(SettingsKeys.JS, true));
@@ -77,10 +92,31 @@ export class Settings {
 
   static engine(): SearchEngine {
     const index: number = AppStorage.get<number>(SettingsKeys.ENGINE) ?? 0;
+    if (index === CUSTOM_ENGINE) {
+      const url: string = AppStorage.get<string>(SettingsKeys.CUSTOM_ENGINE_URL) ?? '';
+      if (UrlUtils.isSearchTemplate(url)) {
+        return new SearchEngine(AppStorage.get<string>(SettingsKeys.CUSTOM_ENGINE_NAME) ?? '', url, UrlUtils.host(url));
+      }
+    }
     if (index < 0 || index >= SEARCH_ENGINES.length) {
       return SEARCH_ENGINES[0];
     }
     return SEARCH_ENGINES[index];
+  }
+
+  /** Take a search engine of the user's own into use. False when the address cannot work. */
+  static setCustomEngine(name: string, url: string): boolean {
+    const template: string = url.trim();
+    if (!UrlUtils.isSearchTemplate(template)) {
+      return false;
+    }
+    const label: string = name.trim().length > 0 ? name.trim() : UrlUtils.shortHost(template);
+    AppStorage.setOrCreate(SettingsKeys.CUSTOM_ENGINE_NAME, label);
+    AppStorage.setOrCreate(SettingsKeys.CUSTOM_ENGINE_URL, template);
+    BrowserStore.putString(SettingsKeys.CUSTOM_ENGINE_NAME, label);
+    BrowserStore.putString(SettingsKeys.CUSTOM_ENGINE_URL, template);
+    Settings.setEngineIndex(CUSTOM_ENGINE);
+    return true;
   }
 
   static setEngineIndex(index: number): void {

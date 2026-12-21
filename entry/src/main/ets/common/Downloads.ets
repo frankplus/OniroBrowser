@@ -20,6 +20,7 @@
  */
 import { common } from '@kit.AbilityKit';
 import { Environment, fileIo, fileUri, ReadOptions, WriteOptions } from '@kit.CoreFileKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Logger } from './Logger';
@@ -41,23 +42,16 @@ export enum DownloadKind {
   OTHER
 }
 
-/** Where a finished download ended up, and what the user can still do with it. */
-export class DownloadTarget {
-  path: string = '';
-  name: string = '';
-  kind: DownloadKind = DownloadKind.OTHER;
-  /** True when the file already sits somewhere the user can browse to. */
-  isPublic: boolean = false;
-  /** True when the only thing left is the user tapping Save to Gallery. */
-  needsGallerySave: boolean = false;
-
-  constructor(path: string, name: string, kind: DownloadKind, isPublic: boolean, needsGallerySave: boolean) {
-    this.path = path;
-    this.name = name;
-    this.kind = kind;
-    this.isPublic = isPublic;
-    this.needsGallerySave = needsGallerySave;
-  }
+/** Where a file is. Stored in the database, so the numbers must not change. */
+export enum DownloadPlace {
+  /** The browser's own folder, out of the user's reach until they save a copy. */
+  PRIVATE = 0,
+  /** Waiting for the user to tap Save to Gallery. */
+  STAGED = 1,
+  /** The public Download folder. */
+  PUBLIC = 2,
+  /** Handed to the media library. */
+  GALLERY = 3
 }
 
 export class Downloads {
@@ -167,20 +161,51 @@ export class Downloads {
     return dir + '/' + stem + '-' + Date.now() + ext;
   }
 
-  /** Works out what still has to happen to a download that just finished. */
-  static settle(path: string): DownloadTarget {
-    const name: string = Downloads.safeName(path, 'download.bin');
-    const kind: DownloadKind = Downloads.kindOf(name);
-    if (path.length === 0) {
-      return new DownloadTarget(path, name, kind, false, false);
+  static nameOf(path: string): string {
+    return path.substring(path.lastIndexOf('/') + 1);
+  }
+
+  static placeOf(path: string): DownloadPlace {
+    const dir: string = Downloads.dirOf(path);
+    if (Downloads.isPublicDir(dir)) {
+      return DownloadPlace.PUBLIC;
     }
-    if (Downloads.isPublicDir(Downloads.dirOf(path))) {
-      return new DownloadTarget(path, name, kind, true, false);
+    return dir === Downloads.stagingDir() ? DownloadPlace.STAGED : DownloadPlace.PRIVATE;
+  }
+
+  static placeLabel(place: DownloadPlace): string {
+    switch (place) {
+      case DownloadPlace.STAGED:
+        return 'Not in Gallery yet';
+      case DownloadPlace.PUBLIC:
+        return 'In Downloads';
+      case DownloadPlace.GALLERY:
+        return 'In Gallery';
+      default:
+        return 'In the browser';
     }
-    if (kind !== DownloadKind.OTHER) {
-      return new DownloadTarget(path, name, kind, false, true);
+  }
+
+  /** Type to announce to other apps, or a wildcard they can still match. */
+  static mimeOf(name: string): string {
+    try {
+      const dot: number = name.lastIndexOf('.');
+      if (dot >= 0) {
+        const id: string = uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(name.substring(dot));
+        const types: Array<string> = uniformTypeDescriptor.getTypeDescriptor(id).mimeTypes;
+        if (types.length > 0) {
+          return types[0];
+        }
+      }
+    } catch (err) {
+      Logger.info('no type for ' + name);
     }
-    return new DownloadTarget(path, name, kind, false, false);
+    return '*/*';
+  }
+
+  /** Copies a file to where the user pointed the system's file picker. */
+  static copyToUri(path: string, uri: string): boolean {
+    return Downloads.copyStream(path, uri);
   }
 
   /**
@@ -214,31 +239,33 @@ export class Downloads {
   }
 
   /**
-   * Moves anything an earlier run left in the sandbox into the public folder.
-   * Only touches non-media downloads; staged pictures belong to the user's
-   * pending Save to Gallery and must stay put.
+   * Moves finished files an earlier run left in the sandbox into the public
+   * folder and returns the old and new paths. Staged pictures belong to the
+   * user's pending Save to Gallery, and unfinished files to the engine.
    */
-  static async sweepPending(): Promise<number> {
+  static sweepPending(unfinished: string[]): Map<string, string> {
+    const moved: Map<string, string> = new Map();
     Downloads.pruneStaged();
     const dir: string = Downloads.privateDir();
     if (dir.length === 0 || !Downloads.refreshPublicDir()) {
-      return 0;
+      return moved;
     }
     let names: Array<string> = [];
     try {
       names = fileIo.listFileSync(dir);
     } catch (err) {
       Logger.warn('cannot list pending downloads: ' + (err as BusinessError).message);
-      return 0;
     }
-    let moved: number = 0;
     for (const name of names) {
-      if (Downloads.moveToPublic(dir + '/' + name, name)) {
-        moved++;
+      const path: string = dir + '/' + name;
+      // The engine may keep a partial file under the final name plus an ending.
+      if (unfinished.some((item: string) => item.length > 0 && path.startsWith(item))) {
+        continue;
       }
-    }
-    if (moved > 0) {
-      Logger.info('moved ' + moved + ' earlier download(s) to the public folder');
+      const target: string = Downloads.moveToPublic(path, name);
+      if (target.length > 0) {
+        moved.set(path, target);
+      }
     }
     return moved;
   }
@@ -269,17 +296,17 @@ export class Downloads {
     return dropped;
   }
 
-  private static moveToPublic(path: string, name: string): boolean {
+  private static moveToPublic(path: string, name: string): string {
     const target: string = Downloads.uniquePath(Downloads.publicDir(), Downloads.safeName(name, 'download.bin'));
     if (!Downloads.copyStream(path, target)) {
-      return false;
+      return '';
     }
     try {
       fileIo.unlinkSync(path);
     } catch (err) {
       Logger.warn('copied but could not remove the sandbox file: ' + (err as BusinessError).message);
     }
-    return true;
+    return target;
   }
 
   private static sandboxDir(leaf: string): string {
@@ -337,7 +364,7 @@ export class Downloads {
   }
 
   /** Removes a file so a half-written one never masquerades as a download. */
-  private static discard(path: string): void {
+  static discard(path: string): void {
     try {
       fileIo.unlinkSync(path);
     } catch (err) {
@@ -350,7 +377,7 @@ export class Downloads {
     return slash > 0 ? path.substring(0, slash) : '';
   }
 
-  private static exists(path: string): boolean {
+  static exists(path: string): boolean {
     try {
       return fileIo.accessSync(path);
     } catch (err) {

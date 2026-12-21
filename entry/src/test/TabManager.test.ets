@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { describe, expect, it } from '@ohos/hypium';
-import { SessionRecord } from '../main/ets/common/Types';
+import { SessionRecord, SessionTabRecord } from '../main/ets/common/Types';
 import { SessionController } from '../main/ets/controller/SessionController';
 import { TabManager } from '../main/ets/controller/TabManager';
 import { BrowserTab } from '../main/ets/model/BrowserTab';
@@ -80,12 +80,48 @@ export default function tabManagerTest() {
         onTabsChanged: (): void => {},
         onPageGone: (id: number): void => {
           gone.push(id);
-        }
+        },
+        onIncognitoEnded: (): void => {}
       });
       const opened: BrowserTab = tabs.open('https://a.test/', true);
       tabs.close(opened.id);
       expect(gone.join(' ')).assertEqual(opened.id.toString());
       expect(fronts).assertEqual(2);
+    });
+
+    it('incognitoTabsAreNotSaved', 0, () => {
+      const tabs: TabManager = new TabManager();
+      tabs.open('https://a.test/', true);
+      tabs.open('https://secret.test/', true, true);
+      const record: SessionRecord = SessionController.snapshot(tabs);
+      expect(record.tabs.map((item: SessionTabRecord) => item.url).join()).assertEqual('https://a.test/');
+      expect(record.activeIndex).assertEqual(0);
+    });
+
+    it('incognitoEndsWithItsLastTab', 0, () => {
+      let ended: number = 0;
+      const tabs: TabManager = new TabManager();
+      tabs.setListener({
+        onActiveChanged: (): void => {},
+        onTabsChanged: (): void => {},
+        onPageGone: (): void => {},
+        onIncognitoEnded: (): void => {
+          ended++;
+        }
+      });
+      const first: BrowserTab = tabs.open('https://a.test/', true, true);
+      const popup: BrowserTab = tabs.openPopup('https://b.test/', first.incognito);
+      expect(popup.incognito).assertTrue();
+      tabs.close(first.id);
+      expect(ended).assertEqual(0);
+      tabs.close(popup.id);
+      expect(ended).assertEqual(1);
+      tabs.open('https://c.test/', true);
+      tabs.closeAll();
+      expect(ended).assertEqual(1);
+      tabs.open('https://d.test/', true, true);
+      tabs.closeAll();
+      expect(ended).assertEqual(2);
     });
   });
 }

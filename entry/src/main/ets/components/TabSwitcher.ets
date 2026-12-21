@@ -37,9 +37,17 @@ struct TabCard {
           .backgroundColor(UrlUtils.tint(this.tab.url))
         }
 
+        if (this.tab.incognito) {
+          Image($r('app.media.ic_incognito'))
+            .width(14)
+            .height(14)
+            .fillColor(Theme.of(this.isDark || this.tab.incognito).textDim)
+            .accessibilityText('Incognito tab')
+        }
+
         Text(this.tab.label())
           .fontSize(12)
-          .fontColor(Theme.of(this.isDark).text)
+          .fontColor(Theme.of(this.isDark || this.tab.incognito).text)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -47,7 +55,7 @@ struct TabCard {
         Image($r('app.media.ic_close'))
           .width(14)
           .height(14)
-          .fillColor(Theme.of(this.isDark).textDim)
+          .fillColor(Theme.of(this.isDark || this.tab.incognito).textDim)
           .onClick(() => {
             this.onClose(this.tab.id);
           })
@@ -67,8 +75,8 @@ struct TabCard {
             Column() {
               Text('sleeping')
                 .fontSize(10)
-                .fontColor(Theme.of(this.isDark).textDim)
-                .backgroundColor(Theme.of(this.isDark).surface)
+                .fontColor(Theme.of(this.isDark || this.tab.incognito).textDim)
+                .backgroundColor(Theme.of(this.isDark || this.tab.incognito).surface)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(6)
             }
@@ -91,16 +99,16 @@ struct TabCard {
             .borderRadius(15)
             .backgroundColor(UrlUtils.tint(this.tab.url))
 
-            Text(this.tab.isHome ? 'New tab' : UrlUtils.shortHost(this.tab.url))
+            Text(this.tab.isHome ? this.tab.label() : UrlUtils.shortHost(this.tab.url))
               .fontSize(11)
-              .fontColor(Theme.of(this.isDark).textDim)
+              .fontColor(Theme.of(this.isDark || this.tab.incognito).textDim)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             if (this.tab.sleeping) {
               Text('sleeping')
                 .fontSize(10)
-                .fontColor(Theme.of(this.isDark).textDim)
-                .backgroundColor(Theme.of(this.isDark).surfaceAlt)
+                .fontColor(Theme.of(this.isDark || this.tab.incognito).textDim)
+                .backgroundColor(Theme.of(this.isDark || this.tab.incognito).surfaceAlt)
                 .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                 .borderRadius(6)
             }
@@ -112,17 +120,17 @@ struct TabCard {
       }
       .width('100%')
       .layoutWeight(1)
-      .backgroundColor(Theme.of(this.isDark).bg)
+      .backgroundColor(Theme.of(this.isDark || this.tab.incognito).bg)
       .clip(true)
     }
     .width('100%')
     .height(210)
-    .backgroundColor(Theme.of(this.isDark).surface)
+    .backgroundColor(Theme.of(this.isDark || this.tab.incognito).surface)
     .borderRadius(Metrics.RADIUS)
     .clip(true)
     .border({
       width: this.active ? 2 : 0.5,
-      color: this.active ? Theme.of(this.isDark).accent : Theme.of(this.isDark).border
+      color: this.active ? Theme.of(this.isDark || this.tab.incognito).accent : Theme.of(this.isDark || this.tab.incognito).border
     })
     .onClick(() => {
       this.onSelect(this.tab.id);
@@ -138,6 +146,7 @@ export struct TabSwitcher {
   onSelect: (id: number) => void = () => {};
   onCloseTab: (id: number) => void = () => {};
   onNewTab: () => void = () => {};
+  onNewIncognitoTab: () => void = () => {};
   onCloseAll: () => void = () => {};
   onDismiss: () => void = () => {};
 
@@ -203,6 +212,21 @@ export struct TabSwitcher {
         .justifyContent(FlexAlign.Center)
         .onClick(() => {
           this.onNewTab();
+        })
+
+        Row({ space: 8 }) {
+          Image($r('app.media.ic_incognito'))
+            .width(20)
+            .height(20)
+            .fillColor(Theme.of(this.isDark).accent)
+          Text('Incognito')
+            .fontSize(15)
+            .fontColor(Theme.of(this.isDark).accent)
+        }
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.onNewIncognitoTab();
         })
 
         Text('Done')

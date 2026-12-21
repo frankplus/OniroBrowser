@@ -11,6 +11,9 @@ import securityTest from './PageSecurity.test';
 import sessionPlanTest from './SessionPlan.test';
 import dialogQueueTest from './DialogQueue.test';
 import tabManagerTest from './TabManager.test';
+import bookmarkFileTest from './BookmarkFile.test';
+import searchTest from './Search.test';
+import sitePermissionsTest from './SitePermissions.test';
 
 export default function testsuite() {
   urlTest();
@@ -19,4 +22,7 @@ export default function testsuite() {
   sessionPlanTest();
   dialogQueueTest();
   tabManagerTest();
+  bookmarkFileTest();
+  searchTest();
+  sitePermissionsTest();
 }

@@ -5,15 +5,19 @@
  * The omnibox: its text, edit mode and suggestions, and where a typed address
  * leads. Also tracks whether the page in front is bookmarked.
  */
+import { BookmarkStore } from '../model/BookmarkStore';
 import { BrowserStore } from '../model/BrowserStore';
 import { BrowserTab } from '../model/BrowserTab';
-import { Settings } from '../model/Settings';
+import { Settings, SettingsKeys } from '../model/Settings';
 import { HistoryEntry, Suggestion, SuggestionKind } from '../common/Types';
+import { SearchSuggest } from '../common/SearchSuggest';
 import { UrlUtils } from '../common/UrlUtils';
 import { TabManager } from './TabManager';
 
 const RECENT_LIMIT: number = 8;
 const MATCH_LIMIT: number = 6;
+/** Wait for a pause in typing before asking the search engine. */
+const SUGGEST_DELAY_MS: number = 250;
 
 @Observed
 export class NavigationController {
@@ -24,6 +28,7 @@ export class NavigationController {
   private tabs: TabManager;
   /** Numbers the lookups, so a slow old answer cannot replace a newer one. */
   private lookup: number = 0;
+  private suggestTimer: number = -1;
 
   constructor(tabs: TabManager) {
     this.tabs = tabs;
@@ -94,8 +99,31 @@ export class NavigationController {
         this.suggestions = head.concat(rows.map((entry: HistoryEntry) => new Suggestion(SuggestionKind.HISTORY,
           entry.title.length > 0 ? entry.title : UrlUtils.shortHost(entry.url),
           UrlUtils.pretty(entry.url), entry.url)));
+        this.askEngine(trimmed, ticket);
       }
     });
+  }
+
+  /** Add completions of the search engine at the end, if the user wants them. Never from an incognito tab. */
+  private askEngine(text: string, ticket: number): void {
+    clearTimeout(this.suggestTimer);
+    if (!NavigationController.mayAskEngine(text, this.tabs.active.incognito)) {
+      return;
+    }
+    this.suggestTimer = setTimeout(() => {
+      SearchSuggest.fetch(Settings.engine(), text).then((words: string[]) => {
+        if (this.editing && ticket === this.lookup) {
+          this.suggestions = this.suggestions.concat(words.map((word: string) =>
+            new Suggestion(SuggestionKind.SEARCH, word, '', Settings.engine().searchUrl(word))));
+        }
+      });
+    }, SUGGEST_DELAY_MS);
+  }
+
+  /** Addresses are nobody's business either, so only words are sent. */
+  static mayAskEngine(text: string, incognito: boolean): boolean {
+    return !incognito && text.length > 1 && Settings.bool(SettingsKeys.SEARCH_SUGGESTIONS, false) &&
+      !UrlUtils.looksLikeUrl(text) && UrlUtils.scheme(text).length === 0;
   }
 
   /** What the typed text itself offers, before history is searched. */
@@ -109,7 +137,7 @@ export class NavigationController {
         UrlUtils.toNavigationUrl(trimmed, Settings.engine())));
     }
     out.push(new Suggestion(SuggestionKind.SEARCH, trimmed, 'Search with ' + Settings.engine().name,
-      Settings.engine().queryUrl + encodeURIComponent(trimmed)));
+      Settings.engine().searchUrl(trimmed)));
     return out;
   }
 
@@ -120,7 +148,7 @@ export class NavigationController {
       return;
     }
     const url: string = tab.url;
-    BrowserStore.isBookmarked(url).then((exists: boolean) => {
+    BookmarkStore.contains(url).then((exists: boolean) => {
       if (this.tabs.active.url === url) {
         this.bookmarked = exists;
       }
@@ -135,11 +163,11 @@ export class NavigationController {
     }
     const url: string = tab.url;
     const title: string = tab.label();
-    const exists: boolean = await BrowserStore.isBookmarked(url);
+    const exists: boolean = await BookmarkStore.contains(url);
     if (exists) {
-      await BrowserStore.removeBookmark(url);
+      await BookmarkStore.remove(url);
     } else {
-      await BrowserStore.addBookmark(url, title);
+      await BookmarkStore.add(url, title);
     }
     this.refreshBookmark();
     return exists ? 'Bookmark removed' : 'Bookmarked';
@@ -147,6 +175,7 @@ export class NavigationController {
 
   private clearSuggestions(): void {
     this.lookup++;
+    clearTimeout(this.suggestTimer);
     this.suggestions = [];
   }
 }

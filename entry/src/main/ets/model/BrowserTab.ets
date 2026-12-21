@@ -34,6 +34,10 @@ export class BrowserTab {
   /** Renderer released to save memory; the component itself stays put. */
   sleeping: boolean = false;
   isHome: boolean = true;
+  /** Leaves no trace: no history, no saved session, storage of its own. Fixed for the life of the tab. */
+  incognito: boolean = false;
+  /** Ends full screen; set while the page has the whole screen. */
+  leaveFullscreen: (() => void) | undefined = undefined;
   /** The engine's verdict on the certificate, and the origin it is about. */
   verdict: PageSecurity = PageSecurity.NONE;
   verdictOrigin: string = '';
@@ -45,8 +49,9 @@ export class BrowserTab {
   matchCount: number = 0;
   matchIndex: number = 0;
 
-  constructor(url: string) {
+  constructor(url: string, incognito: boolean = false) {
     this.id = nextTabId++;
+    this.incognito = incognito;
     this.lastUsed = new Date().getTime();
     if (!UrlUtils.isHome(url)) {
       this.initialUrl = url;
@@ -72,8 +77,8 @@ export class BrowserTab {
   }
 
   /** A window opened by a page: shown under its target address while the engine loads it. */
-  static popup(targetUrl: string): BrowserTab {
-    const tab: BrowserTab = new BrowserTab('');
+  static popup(targetUrl: string, incognito: boolean): BrowserTab {
+    const tab: BrowserTab = new BrowserTab('', incognito);
     tab.isHome = false;
     tab.alive = true;
     tab.url = targetUrl;
@@ -98,11 +103,49 @@ export class BrowserTab {
 
   /** Human label for the tab strip and the switcher. */
   label(): string {
-    if (this.title.length > 0 && this.title !== 'about:blank') {
+    if (this.title.length > 0 && this.title !== 'about:blank' && !this.isHome) {
       return this.title;
     }
     const host: string = UrlUtils.shortHost(this.url);
-    return host.length > 0 ? host : 'New tab';
+    return host.length > 0 ? host : (this.incognito ? 'Incognito tab' : 'New tab');
+  }
+
+  /** Make the engine ask again about certificates the user let pass, on this page and all others. */
+  forgetCertificateExceptions(): void {
+    if (!this.attached) {
+      return;
+    }
+    try {
+      this.controller.clearSslCache();
+    } catch (err) {
+      Logger.warn('clear certificate exceptions: ' + (err as BusinessError).message);
+    }
+    this.reload();
+  }
+
+  /** What the user marked in the page, or ''. Text inside an embedded frame is out of reach. */
+  async selectedText(): Promise<string> {
+    try {
+      const raw: string = await this.controller.runJavaScript('window.getSelection().toString()');
+      return (JSON.parse(raw) as string).trim();
+    } catch (err) {
+      Logger.warn('selected text: ' + (err as Error).message);
+      return '';
+    }
+  }
+
+  /** Fetch an address as a file. The download list takes it from there. */
+  download(url: string): boolean {
+    if (!this.attached) {
+      return false;
+    }
+    try {
+      this.controller.startDownload(url);
+      return true;
+    } catch (err) {
+      Logger.warn('download: ' + (err as BusinessError).message);
+      return false;
+    }
   }
 
   /** Load a URL, deferring it when the controller is not attached yet. */

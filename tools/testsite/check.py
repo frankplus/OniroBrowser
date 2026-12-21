@@ -53,8 +53,9 @@ class Device:
         """Start with no saved tabs: close all, and let the empty session be saved."""
         self.stop()
         self.start()
-        if self.shows("Go back", tries=1):  # a restored tab with a bad certificate
-            self.tap("Go back")
+        for answer in ("Go back", "Cancel"):  # a restored tab with a bad certificate or a sign-in
+            if self.shows(answer, tries=1):
+                self.tap(answer)
         self.tap_bar(0.7)
         self.tap("Close all")
         time.sleep(1.8)
@@ -87,7 +88,8 @@ class Device:
         time.sleep(0.8)
 
     def tap_id(self, name):
-        done = self.cli("input", "--type", "click", "--target-id", name)
+        done = self.cli("input", "--type", "click", "--target-id", name,
+                        "--target-index", "0")
         if done.returncode:
             raise AssertionError(f"cannot tap #{name}")
         time.sleep(0.8)
@@ -108,6 +110,40 @@ class Device:
         found = re.search(r'^Text "(\d+)" (?:#tabCount )?c=0\.70\d,', self.layout(), re.M)
         return int(found.group(1)) if found else -1
 
+    def hold(self, text):
+        done = self.cli("input", "--type", "longClick", "--target", text)
+        if done.returncode:
+            raise AssertionError(f"cannot hold {text!r}")
+        time.sleep(1.2)
+
+    def type(self, name, text):
+        done = self.cli("input", "--type", "inputText", "--target-id", name, "--text", text, "--clear",
+                        "--hide-keyboard")
+        if done.returncode:
+            raise AssertionError(f"cannot type into #{name}: {done.stderr.strip()[:200]}")
+        time.sleep(0.8)
+
+    def back(self):
+        self.cli("input", "--type", "keyEvent", "--key", "Back")
+        time.sleep(1)
+
+    def menu(self, entry):
+        self.tap_bar(0.9)
+        self.tap_id("menu" + entry)
+
+    def has(self, name):
+        """An element with this id is on screen; the short layout leaves out plain images."""
+        return f'"{name}"' in self.cli("dump", "layout").stdout
+
+    def status(self, pattern, tries=20):
+        """Wait for a text on screen that matches, and return it."""
+        for _ in range(tries):
+            found = re.search(pattern, self.layout())
+            if found:
+                return found.group(0)
+            time.sleep(0.5)
+        raise AssertionError(f"nothing on screen matches {pattern!r}")
+
     # ---------------------------------------------------------------- site
 
     def site(self, path):
@@ -116,6 +152,15 @@ class Device:
 
     def reports(self):
         return {item["name"]: item["value"] for item in json.loads(self.site("reports"))}
+
+    def report(self, name, tries=20):
+        """Wait for a page to report something."""
+        for _ in range(tries):
+            value = self.reports().get(name)
+            if value is not None:
+                return value
+            time.sleep(0.5)
+        raise AssertionError(f"the page never reported {name!r}")
 
     def requests(self, path):
         return [item for item in json.loads(self.site("requests")) if item["path"] == path]
@@ -294,6 +339,173 @@ def check_desktop(d):
     versions = {re.search(r"Chrome/(\d+)", ua).group(1) for ua in agents}
     equal(any("X11" in ua for ua in agents), True, "a desktop user agent was sent")
     equal(len(versions), 1, f"engine versions claimed {sorted(versions)}")
+
+
+def drop_downloads(d):
+    """Empty the download list."""
+    d.menu("Downloads")
+    for _ in range(12):
+        if "#downloadMore" not in d.layout():
+            break
+        d.tap_id("downloadMore")
+        d.tap("Remove from list" if d.shows("Remove from list", tries=1) else "Cancel download")
+    d.back()
+
+
+def check_downloads(d):
+    """A download can be paused and resumed, also after the browser was ended."""
+    d.fresh()
+    drop_downloads(d)
+    d.site("clear")
+    d.link(SITE + "/downloads", wait=3)
+    d.tap("5 MB, slowly")
+    if d.shows("Allow", tries=2):  # the system asks once about notifications
+        d.tap("Allow")
+    d.menu("Downloads")
+    d.status(r"B of 4\.8 MB")
+    d.tap_id("downloadPause")
+    held = d.status(r"Paused[^\"]*")
+    time.sleep(2)
+    equal(d.status(r"Paused[^\"]*"), held, "a paused download stands still")
+    d.tap_id("downloadResume")
+    d.status(r"/s\"")
+    time.sleep(3)
+    d.stop()
+    d.start()
+    d.menu("Downloads")
+    d.status(r"Paused[^\"]*")
+    before = int(d.site("sent"))
+    d.tap_id("downloadResume")
+    d.status(r"4\.8 MB  ·  In ", tries=80)
+    # The engine fetches parts side by side, so count bytes instead of reading ranges.
+    again = int(d.site("sent")) - before
+    equal(again < 4500000, True, f"it continued instead of starting over ({before} bytes, then {again})")
+
+
+def check_incognito(d):
+    """An incognito tab keeps its storage to itself and leaves nothing behind."""
+    d.fresh()
+    d.menu("Incognito")
+    d.type("omniboxInput", "http://localhost:8080/storage?mark=secret&write")
+    d.tap("Open this address")
+    equal(d.report("wrote"), "yes", "the page stored its marks")
+    equal(d.has("incognitoBadge"), True, "the badge shows")
+    d.site("clear")
+    d.link(SITE + "/storage?mark=secret", wait=3)
+    equal("true" in d.report("seen"), False, f"a normal tab sees {d.report('seen')}")
+    d.menu("History")
+    equal("mark=secret&write" in d.layout(), False, "history shows the page")
+    d.back()
+    # Closing the last incognito tab clears what the engine still holds.
+    d.tap_bar(0.7)
+    d.tap("Close all")
+    d.menu("Incognito")
+    d.site("clear")
+    d.type("omniboxInput", "http://localhost:8080/storage?mark=secret")
+    d.tap("Open this address")
+    seen = json.loads(d.report("seen"))
+    # The Cache Storage API cannot be cleared by an app; see docs.
+    equal([key for key, found in seen.items() if found and key != "cache"], [], "left in the next incognito tab")
+    d.stop()
+    d.start()
+    equal(d.has("incognitoBadge"), False, "an incognito tab came back after a restart")
+
+
+def check_permissions(d):
+    """An answer is remembered for the site and can be changed in the site panel."""
+    d.fresh()
+    d.link(SITE + "/permission", wait=3)
+    d.tap("Ask for the camera")
+    if d.shows("Block", tries=2):
+        d.tap("Block")
+    d.site("clear")
+    d.tap("Ask for the camera")
+    time.sleep(1)
+    equal(d.reports().get("cam"), "NotAllowedError", "blocked without asking")
+    d.stop()
+    d.start()
+    d.site("clear")
+    d.tap("Ask for the camera")
+    time.sleep(1)
+    equal(d.reports().get("cam"), "NotAllowedError", "still blocked after a restart")
+    d.tap_id("security2")
+    d.tap_id("site_camera")
+    d.tap("Ask")
+    d.back()
+    d.tap("Ask for the camera")
+    equal(d.shows("Block"), True, "asks again after the change")
+    d.back()  # no answer: refused now, but not remembered
+    d.tap("Ask for the camera")
+    equal(d.shows("Block"), True, "asks again after Back")
+    d.back()
+
+
+def check_signin(d):
+    """A site can ask for a user name and password."""
+    d.fresh()
+    d.link(SITE + "/auth", wait=3)
+    equal(d.shows("Sign in"), True, "the browser asks")
+    d.type("formFirst", "user")
+    d.type("formSecond", "secret")
+    d.tap("Sign in")
+    equal(d.shows("Signed in"), True, "the page opened")
+
+
+def check_otherapps(d):
+    """Links for other apps are opened only after a question."""
+    d.fresh()
+    d.link(SITE + "/links", wait=3)
+    equal(d.shows("Open another app?", tries=2), False, "a frame asked by itself")
+    d.tap("Unknown app")
+    equal(d.shows("Open another app?"), True, "the browser asks")
+    d.tap("Open")
+    equal(d.shows("No app can open this link"), True, "it says when there is no app")
+
+
+def check_menus(d):
+    """Holding a link or a picture offers what can be done with it."""
+    d.fresh()
+    d.link(SITE + "/links", wait=3)
+    d.hold("Plain link")
+    equal(d.shows("Copy link address"), True, "link menu")
+    d.tap("Open in new tab")
+    equal(d.tab_count(), 3, "tabs after opening in a new one")
+    d.link(SITE + "/picture", wait=3)
+    d.cli("input", "--type", "longClick", "--fx", "0.5", "--fy", "0.4")
+    time.sleep(1.2)
+    equal(d.shows("Save picture"), True, "picture menu")
+    d.tap("Save picture")
+    equal(d.shows("Picture downloaded"), True, "the picture was downloaded")
+
+
+def check_fullscreen(d):
+    """A video fills the screen, and Back returns to the page."""
+    d.fresh()
+    d.link(SITE + "/media", wait=3)
+    d.tap("Fullscreen")
+    time.sleep(1.5)
+    equal(d.reports().get("fullscreen"), "ok", "the page got the screen")
+    equal("#omniboxInput" in d.layout(), False, "the address bar shows")
+    d.back()
+    equal("#omniboxInput" in d.layout(), True, "the address bar is back")
+    equal(d.reports().get("fullscreenchange"), "false", "the page left full screen")
+    equal(d.shows("Loopback call"), True, "the page is still there")
+
+
+def check_bookmarks(d):
+    """Bookmarks can be put in folders."""
+    name = "Folder %d" % (time.time() % 10000)
+    d.fresh()
+    d.link(f"{SITE}/page/{int(time.time()) % 100000}", wait=3)
+    title = d.status(r"Page \d+")
+    d.tap_bar(0.9)
+    d.tap("Bookmark")
+    d.menu("Bookmarks")
+    d.tap_id("overlayAction")
+    d.tap("New folder")
+    d.type("promptText", name)
+    d.tap("Create")
+    equal(d.shows(name), True, "the folder shows")
 
 
 CHECKS = {name[6:]: run for name, run in list(globals().items()) if name.startswith("check_")}

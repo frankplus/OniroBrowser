@@ -17,6 +17,8 @@ export interface TabListener {
   onTabsChanged: () => void;
   /** The page of this tab is about to lose its renderer. */
   onPageGone: (tabId: number) => void;
+  /** The last incognito tab was closed. */
+  onIncognitoEnded: () => void;
 }
 
 @Observed
@@ -27,7 +29,8 @@ export class TabManager {
   private listener: TabListener = {
     onActiveChanged: (): void => {},
     onTabsChanged: (): void => {},
-    onPageGone: (): void => {}
+    onPageGone: (): void => {},
+    onIncognitoEnded: (): void => {}
   };
 
   constructor() {
@@ -40,8 +43,8 @@ export class TabManager {
     this.listener = listener;
   }
 
-  open(url: string, foreground: boolean): BrowserTab {
-    const tab: BrowserTab = new BrowserTab(url);
+  open(url: string, foreground: boolean, incognito: boolean = false): BrowserTab {
+    const tab: BrowserTab = new BrowserTab(url, incognito);
     this.tabs = this.tabs.concat([tab]);
     if (foreground) {
       this.select(tab.id);
@@ -53,8 +56,8 @@ export class TabManager {
   }
 
   /** A tab for a window the engine is opening; the engine loads its page itself. */
-  openPopup(targetUrl: string): BrowserTab {
-    const popup: BrowserTab = BrowserTab.popup(targetUrl);
+  openPopup(targetUrl: string, incognito: boolean): BrowserTab {
+    const popup: BrowserTab = BrowserTab.popup(targetUrl, incognito);
     this.tabs = this.tabs.concat([popup]);
     this.select(popup.id);
     return popup;
@@ -81,10 +84,12 @@ export class TabManager {
     // Tearing down a Web component while its renderer is live blocks the UI
     // thread inside the engine, so the renderer goes first.
     this.listener.onPageGone(id);
+    const incognito: boolean = this.tabs[index].incognito;
     this.tabs[index].prepareForClose();
     const rest: BrowserTab[] = this.tabs.filter((item: BrowserTab) => item.id !== id);
     if (rest.length === 0) {
       this.reset();
+      this.checkIncognito(incognito);
       return;
     }
     this.tabs = rest;
@@ -93,14 +98,23 @@ export class TabManager {
     } else {
       this.listener.onTabsChanged();
     }
+    this.checkIncognito(incognito);
+  }
+
+  private checkIncognito(before: boolean): void {
+    if (before && !this.tabs.some((item: BrowserTab) => item.incognito)) {
+      this.listener.onIncognitoEnded();
+    }
   }
 
   closeAll(): void {
+    const incognito: boolean = this.tabs.some((item: BrowserTab) => item.incognito);
     for (const tab of this.tabs) {
       this.listener.onPageGone(tab.id);
       tab.prepareForClose();
     }
     this.reset();
+    this.checkIncognito(incognito);
   }
 
   /**

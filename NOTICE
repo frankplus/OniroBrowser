@@ -29,7 +29,7 @@ This repository bundles the following third-party content. Their licenses
 govern those files, not the project's declared Apache-2.0 license.
 
 Material Design icons
-* Files: entry/src/main/resources/base/media/ic_*.svg (20 icons, redrawn as
+* Files: entry/src/main/resources/base/media/ic_*.svg (32 icons, redrawn as
   single-path 24x24 SVGs; the path geometry is Google's)
 * License: Apache-2.0
 * Project: https://github.com/google/material-design-icons
