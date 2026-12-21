@@ -1,0 +1,7 @@
+{
+  "name": "oniro-browser-unit",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": { "test": "node run.cjs" },
+  "devDependencies": { "typescript": "5.9.3" }
+}

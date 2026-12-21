@@ -16,11 +16,18 @@ by `nwebspawn`. What this project implements is phase 4: the browser itself.
 ```
 entry/src/main/ets/
 ├── entryability/EntryAbility.ets   engine warm-up, data init, external links, memory level
-├── pages/Index.ets                 the shell: tabs, omnibox routing, overlays, memory policy
+├── pages/Index.ets                 the shell: layout, and the wiring between view and controllers
+├── controller/
+│   ├── TabManager.ets              the tab list, the tab in front, which tabs keep a renderer
+│   ├── SessionController.ets       saves the open tabs and restores them
+│   ├── NavigationController.ets    omnibox text, edit mode, suggestions, bookmark state
+│   └── DialogQueue.ets             page dialogs waiting for an answer
 ├── model/
 │   ├── BrowserTab.ets              one tab: controller, navigation state, sleep/wake
 │   ├── BrowserStore.ets            relational store (history, bookmarks) + preferences
 │   ├── Settings.ets                settings mirrored into AppStorage, persisted to preferences
+│   ├── PageSecurity.ets            what the address bar may claim about a connection
+│   ├── SessionPlan.ets             reads a saved session defensively
 │   └── DialogRequest.ets           engine-raised modal, rendered in-page
 ├── components/
 │   ├── WebTabView.ets              the Web component and every engine callback
@@ -51,7 +58,7 @@ entry/src/main/ets/
 * Background tabs sleep when they exceed the live-tab budget or when the system
   reports memory pressure, and reload on return.
 
-## Three platform notes
+## Platform notes
 
 * **Never destroy a live `Web` component.** Tearing one down blocks the UI
   thread inside `libarkweb_engine.so` (`web_delegate.cpp NotifyDestory`) long
@@ -65,6 +72,11 @@ entry/src/main/ets/
   oldest fallback — google.com answers with its WAP-era "tier 3" page.
   `common/UserAgent.ets` reshapes the engine's own string into the
   Chrome-on-mobile order, keeping the real OS and engine versions.
+* **The engine remembers ignored certificate errors.** It does so across restarts
+  and without asking again, so the lock is decided by `getSecurityLevel()` after
+  each load, never by the scheme alone.
+* **The engine forgets the third-party cookie policy** when the process ends, so
+  the app sets it on every start.
 * **`about:blank` is not a home page.** Page callbacks fire for it during
   engine setup, so the shell ignores those events instead of switching to the
   start page.
@@ -79,6 +91,24 @@ oniro-app app launch
 ```
 
 Logs: `hdc shell "hilog -x -T OniroBrowser"`.
+
+`tools/devbuild.sh [serial...]` builds the working tree as a second app,
+`org.oniroproject.browser.dev`, beside an installed release and its data.
+
+## Test
+
+```bash
+cd tools/unit && npm ci && npm test          # logic suites (entry/src/test), no device
+tools/devbuild.sh                            # then, on a device, the same suites plus storage:
+(cd build/dev && oniro-app test)
+tools/devbuild.sh <serial>                   # then what only the engine can show:
+python3 tools/testsite/check.py --bundle org.oniroproject.browser.dev --device <serial>
+```
+
+hvigor's own local test runner does not work on Linux, hence `tools/unit`.
+`tools/testsite/server.py` serves the pages behind the last check; it is also
+handy by hand, for dialogs, pop-ups, downloads, media, storage and a bad
+certificate.
 
 ## License
 

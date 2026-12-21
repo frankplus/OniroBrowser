@@ -10,3 +10,6 @@
 /.clang-tidy
 **/.test
 /signatures
+/tools/unit/node_modules
+__pycache__
+/.cache
