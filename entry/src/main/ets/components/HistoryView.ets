@@ -85,8 +85,9 @@ export struct HistoryView {
       })
 
       TextInput({ text: this.query, placeholder: 'Search history' })
+        .id('historySearch')
         .height(38)
-        .margin({ left: 16, right: 16, bottom: 8 })
+        .margin({ left: 16, right: 16, top: 10, bottom: 8 })
         .backgroundColor(Theme.of(this.isDark).surfaceAlt)
         .fontColor(Theme.of(this.isDark).text)
         .placeholderColor(Theme.of(this.isDark).textDim)

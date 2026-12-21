@@ -429,6 +429,11 @@ struct Index {
               WebTabView({
                 tab: tab,
                 active: tab.id === this.tabs.active.id,
+                onAddress: (url: string): void => {
+                  if (tab.id === this.tabs.active.id && !this.nav.editing) {
+                    this.nav.text = UrlUtils.pretty(url);
+                  }
+                },
                 onVisit: (url: string, title: string): void => {
                   if (!tab.incognito) {
                     BrowserStore.addVisit(url, title);
@@ -724,7 +729,7 @@ struct Index {
       }, (request: DialogRequest) => request.id.toString())
 
       // Held back while a sheet, dialog or the omnibox is up, so it never sits on top of one.
-      if (this.pendingGallerySave !== undefined && !this.fullscreen && this.sheet === undefined &&
+      if (this.pendingGallerySave !== undefined && !this.fullscreen && !this.siteInfo && this.sheet === undefined &&
         (this.overlayKind === OverlayKind.NONE || this.overlayKind === OverlayKind.DOWNLOADS) &&
         this.dialogs.shown.length === 0 && !this.nav.editing) {
         Column() {

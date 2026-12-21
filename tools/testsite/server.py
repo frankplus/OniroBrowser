@@ -58,6 +58,9 @@ navigator.mediaDevices.getUserMedia({video:true}).then(()=>report('cam','ok'),e=
 <a class=b href="/file/picture.png?size=0">Picture</a>
 <a class=b href="/file/broken.bin?size=100000&cut=50000">Connection lost half way</a>""",
     "picture": """<h1>Picture</h1><img id=i src="/picture.png" style="width:100%">""",
+    "frame": """<h1>Frame</h1><iframe src="http://127.0.0.1:8080/page/5"></iframe>
+<button onclick="history.pushState(0,'','/frame?moved')">Change the address</button>
+<script>addEventListener('devicemotion',()=>{})</script>""",
     "links": """<h1>Links</h1><a class=b href="/page/2">Plain link</a>
 <a class=b href="mailto:someone@example.org">Mail link</a><a class=b href="oniro-nothing:x">Unknown app</a>
 <p style="font-size:30px">Selectable</p>

@@ -21,10 +21,15 @@ entry/src/main/ets/
 │   ├── TabManager.ets              the tab list, the tab in front, which tabs keep a renderer
 │   ├── SessionController.ets       saves the open tabs and restores them
 │   ├── NavigationController.ets    omnibox text, edit mode, suggestions, bookmark state
+│   ├── DownloadController.ets      running and finished downloads, pause, resume, restart
 │   └── DialogQueue.ets             page dialogs waiting for an answer
 ├── model/
 │   ├── BrowserTab.ets              one tab: controller, navigation state, sleep/wake
-│   ├── BrowserStore.ets            relational store (history, bookmarks) + preferences
+│   ├── BrowserStore.ets            versioned relational store (history, session) + preferences
+│   ├── BookmarkStore, DownloadStore, PermissionStore   the other tables
+│   ├── SitePermissions.ets         remembered answers per site; pop-up exceptions
+│   ├── BookmarkFile.ets            reads and writes the HTML bookmark format
+│   ├── Incognito.ets, SiteData.ets clear what incognito tabs or one site stored
 │   ├── Settings.ets                settings mirrored into AppStorage, persisted to preferences
 │   ├── PageSecurity.ets            what the address bar may claim about a connection
 │   ├── SessionPlan.ets             reads a saved session defensively
@@ -34,7 +39,9 @@ entry/src/main/ets/
 │   ├── Chrome.ets                  omnibox row, bottom navigation bar, shared rows
 │   ├── HomeView.ets                new-tab page: speed dial + most visited
 │   ├── TabSwitcher.ets             tab grid with live previews
-│   ├── ListViews.ets               history and bookmarks
+│   ├── HistoryView, BookmarksView, DownloadsView   the three lists
+│   ├── SiteInfo.ets                panel behind the address bar icon
+│   ├── Sheets.ets                  bottom menus and notices with an action
 │   ├── SettingsView.ets            settings surface
 │   └── Overlays.ets                menu, dialogs, find bar, suggestions, toast, link menu
 └── common/                         types, theme, URL handling, user agent, formatting, logging
@@ -45,13 +52,20 @@ entry/src/main/ets/
 * Multiple tabs with a preview grid, new/close/close-all, and target=`_blank`
   windows routed into real tabs (`onWindowNew`).
 * Omnibox that tells URLs from queries, with suggestions drawn from history,
-  and five selectable search engines.
+  five search engines or one of the user's own, and optional search suggestions
+  (off by default).
 * Back/forward/reload/stop, progress, per-site security indicator, error pages.
 * New-tab page with speed dial and most-visited sites.
-* History and bookmarks in a relational store; session restored on launch.
+* History by day with search; bookmark folders with HTML import and export;
+  session restored on launch.
+* Incognito tabs, kept apart from normal ones and hidden from screenshots.
 * Find in page, desktop-site switch, text zoom, dark theme (chrome and content).
-* Downloads through `WebDownloadDelegate`, into the app's `files/downloads`.
-* Long-press a link for open / open-in-new-tab / copy.
+* Downloads that can be paused, resumed (also after a restart), opened, shared
+  and copied elsewhere, with notifications.
+* Menus for links, pictures and selected text.
+* Permission answers remembered per site, and a panel to change them, explain
+  the connection and delete the site's data. Pop-up blocking with exceptions.
+* Fullscreen video, HTTP sign-in, and a question before a link opens another app.
 * JavaScript dialogs, TLS-error prompts, camera/microphone and geolocation
   requests, all drawn in-page and mapped onto system permissions.
 * Opens `http`/`https` links sent by other apps (`ohos.want.action.viewData`).
@@ -65,6 +79,22 @@ entry/src/main/ets/
   enough for the ability watchdog to kill the app with `THREAD_BLOCK_6S`. Tabs
   therefore sleep by calling `terminateRenderProcess()` and keeping the
   component, and a tab being closed has its renderer terminated first.
+* **Pages are drawn with `RenderMode.SYNC_RENDER`.** In the default mode each page
+  has a surface of its own, and `render_service` on the Plinius never frees its
+  buffers, not even after the app ends: about 30 MB per tab. After some 120 tabs
+  the phone was out of memory and every page stayed blank until a reboot. To
+  check, count the entries in `/sys/kernel/dmabuf/buffers` around opening and
+  closing tabs.
+* **A background task may be refused** with 9800006 because the system image lacks
+  the text for its notification. Downloads then go on with an ordinary
+  notification; the transfer kept its speed in the background.
+* **An open connection outlives a withdrawn certificate exception.** The engine
+  asks again only when it connects anew; until then the warning stays.
+* **There is no share service.** Sharing sends `ohos.want.action.sendData`; when no
+  app takes it, the text is copied.
+* **`onRefreshAccessedHistory` and `onPageVisible` fire for frames too,** with the
+  frame's address. The tab's address is taken from `onNavigationEntryCommitted`,
+  for the main frame only.
 * **ArkWeb's stock user agent is unrecognisable to sites.** It reads
   `Mozilla/5.0 (Phone; OpenHarmony 6.1) … Safari/537.36 ArkWeb/6.1.0.32
   Mobile`: no `Linux` platform token, and the mobile marker after the engine
@@ -106,7 +136,9 @@ python3 tools/testsite/check.py --bundle org.oniroproject.browser.dev --device <
 ```
 
 hvigor's own local test runner does not work on Linux, hence `tools/unit`.
-`tools/testsite/server.py` serves the pages behind the last check; it is also
+`tools/testsite/sites.py` opens a fixed list of 30 popular sites and takes a
+screenshot of each, to be judged by eye.
+`tools/testsite/server.py` serves the pages behind the checks; it is also
 handy by hand, for dialogs, pop-ups, downloads, media, storage and a bad
 certificate.
 

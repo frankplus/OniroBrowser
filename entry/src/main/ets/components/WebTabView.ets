@@ -31,6 +31,7 @@ export struct WebTabView {
   @StorageProp(SettingsKeys.TEXT_ZOOM) textZoom: number = 100;
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   onVisit: (url: string, title: string) => void = () => {};
+  onAddress: (url: string) => void = () => {};
   onDialog: (request: DialogRequest) => void = () => {};
   onToast: (message: string) => void = () => {};
   onNewWindow: (targetUrl: string) => webview.WebviewController = () => new webview.WebviewController();
@@ -107,6 +108,12 @@ export struct WebTabView {
         SitePermissions.set(site, kind, decision);
       }
     };
+    if (kinds.length > 0 && kinds.every((kind: SiteKind) => kind === SiteKind.SENSORS)) {
+      // Asked for on arrival, mostly to recognise the device. The site panel can allow it.
+      remember(SiteDecision.BLOCK);
+      deny();
+      return;
+    }
     const request: DialogRequest = new DialogRequest(DialogKind.PERMISSION, UrlUtils.shortHost(origin), question,
       () => {
         remember(SiteDecision.ALLOW);
@@ -219,12 +226,16 @@ export struct WebTabView {
   /** Copy and paste stay with the system; these two know what the browser is. */
   private textMenu: EditMenuOptions = {
     onCreateMenu: (items: Array<TextMenuItem>): Array<TextMenuItem> => {
+      // No translation service comes with the system, so its entry would do nothing.
       const kept: Array<TextMenuItem> = items.filter((item: TextMenuItem) =>
-        !item.id.equals(TextMenuItemId.SEARCH) && !item.id.equals(TextMenuItemId.SHARE));
-      return kept.concat([
+        !item.id.equals(TextMenuItemId.SEARCH) && !item.id.equals(TextMenuItemId.SHARE) &&
+          !item.id.equals(TextMenuItemId.TRANSLATE));
+      const own: Array<TextMenuItem> = [
         { content: 'Search', id: TextMenuItemId.of('oniro_search') },
         { content: 'Share', id: TextMenuItemId.of('oniro_share') }
-      ]);
+      ];
+      const copy: number = kept.findIndex((item: TextMenuItem) => item.id.equals(TextMenuItemId.COPY));
+      return kept.slice(0, copy + 1).concat(own, kept.slice(copy + 1));
     },
     onMenuItemClick: (item: TextMenuItem): boolean => {
       const search: boolean = item.id.equals(TextMenuItemId.of('oniro_search'));
@@ -264,7 +275,14 @@ export struct WebTabView {
   build() {
     Stack() {
       if (this.tab.alive) {
-        Web({ src: this.tab.initialUrl, controller: this.tab.controller, incognitoMode: this.tab.incognito })
+        // In the default mode the page has a surface of its own, and the system's
+        // render_service never frees its buffers: some 30 MB per tab until a reboot.
+        Web({
+          src: this.tab.initialUrl,
+          controller: this.tab.controller,
+          renderMode: RenderMode.SYNC_RENDER,
+          incognitoMode: this.tab.incognito
+        })
           .width('100%')
           .height('100%')
           .javaScriptAccess(this.jsEnabled)
@@ -301,6 +319,12 @@ export struct WebTabView {
             this.tab.url = event.url;
             this.tab.isHome = false;
           })
+          .onPageVisible((event) => {
+            // The engine has settled on the page; a heavy one takes long to end.
+            if (!UrlUtils.isHome(event.url)) {
+              this.tab.syncNavState();
+            }
+          })
           .onProgressChange((event) => {
             this.tab.progress = event.newProgress;
           })
@@ -332,13 +356,14 @@ export struct WebTabView {
           .onFaviconReceived((event) => {
             this.tab.favicon = event.favicon;
           })
-          .onNavigationEntryCommitted(() => {
-            this.tab.syncNavState();
-          })
-          .onRefreshAccessedHistory((event) => {
-            if (!UrlUtils.isHome(event.url)) {
-              this.tab.url = event.url;
+          .onNavigationEntryCommitted((details) => {
+            // Raised for frames too, and an advertisement must not name the page. Covers an
+            // address the page changes without loading, which onPageBegin does not report.
+            if (details.isMainFrame && !UrlUtils.isHome(details.url)) {
+              this.tab.url = details.url;
+              this.onAddress(details.url);
             }
+            this.tab.syncNavState();
           })
           .onErrorReceive((event) => {
             if (event.request.isMainFrame()) {

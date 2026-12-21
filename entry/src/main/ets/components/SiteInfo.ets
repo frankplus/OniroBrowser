@@ -132,6 +132,8 @@ export struct SiteInfoSheet {
             .onClick(() => {
               this.onDismiss();
               this.tab.forgetCertificateExceptions();
+              // A connection that is still open goes on being used, with the warning.
+              this.onToast('You will be asked again at the next connection');
             })
         }
 

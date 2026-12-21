@@ -253,6 +253,19 @@ def check_dialogs(d):
     equal({"pair1", "pair2"} <= set(d.reports()), True, "both alerts answered")
 
 
+def check_frame(d):
+    """A frame inside a page does not change whose page it is."""
+    d.fresh()
+    d.link(SITE + "/frame", wait=4)
+    equal(d.shows("Page 5"), True, "the frame is there")
+    d.tap_id("security2")
+    text = d.layout()
+    equal(('Text "localhost"' in text, 'Text "127.0.0.1"' in text), (True, False), "site named in the panel")
+    d.back()
+    d.tap("Change the address")
+    equal(d.shows("localhost:8080/frame?moved"), True, "an address changed by the page shows")
+
+
 def check_popups(d):
     """A window opens on a tap and is refused without one."""
     d.fresh()
@@ -263,6 +276,100 @@ def check_popups(d):
     d.tap("Open on tap")
     time.sleep(2)
     equal(d.shows("Page 1"), True, "the pop-up after a tap opened")
+
+
+def check_popuprule(d):
+    """A site may be allowed to open pop-ups by itself, and the panel shows it."""
+    d.fresh()
+    d.link(SITE + "/popups", wait=2)
+    d.tap("Always allow")
+    time.sleep(2)
+    d.tap_bar(0.7)
+    d.tap("Close all")
+    d.link(SITE + "/popups", wait=4)
+    allowed = d.tab_count()
+    # Put the rule back whatever came out.
+    d.fresh()
+    d.link(SITE + "/page/1")
+    d.tap_id("security2")
+    shown = '"Allow" #site_popups' in d.layout()
+    d.tap_id("site_popups")
+    d.tap("Default")
+    d.back()
+    equal(allowed, 3, "tabs after a pop-up the site opened by itself")
+    equal(shown, True, "the panel shows the rule")
+
+
+def check_certreset(d):
+    """Ignored certificate errors can be taken back."""
+    d.fresh()
+    d.link(SECURE + "/page/1", wait=4)
+    if d.shows("Continue"):
+        d.tap("Continue")
+        time.sleep(2)
+    equal(d.warns(), True, "the address bar warns")
+    d.tap_id("security3")
+    d.tap("Stop ignoring certificate errors")
+    # An open connection goes on being used, so end the browser. It remembers
+    # an ignored error across restarts, unless told to forget.
+    time.sleep(1)
+    d.stop()
+    d.start()
+    equal(d.shows("Continue", tries=8), True, "the browser asks again")
+    d.tap("Go back")
+
+
+def check_sitedata(d):
+    """The site panel deletes what the site stored."""
+    d.fresh()
+    d.link(SITE + "/storage?mark=mine&write", wait=3)
+    equal(d.report("wrote"), "yes", "the page stored its marks")
+    d.site("clear")
+    d.link(SITE + "/storage?mark=mine", wait=3)
+    seen = json.loads(d.report("seen"))
+    equal(all(seen.values()), True, f"the marks are there first ({seen})")
+    d.tap_id("security2")
+    d.site("clear")
+    d.tap("Delete cookies and data of this site")
+    time.sleep(2)
+    seen = json.loads(d.report("seen"))
+    equal([key for key, found in seen.items() if found and key != "cache"], [], "left after deleting")
+
+
+def check_engine(d):
+    """A search engine of the user's own is used."""
+    d.fresh()
+    d.menu("Settings")
+    if d.shows("Test engine", tries=1):  # kept from an earlier run
+        d.tap("Test engine")
+    else:
+        d.tap("Add your own")
+        d.type("formFirst", "Test engine")
+        d.type("formSecond", "http://localhost:8080/page/%s")
+        d.tap("Use")
+    d.back()
+    try:
+        d.type("omniboxInput", "77")
+        d.tap("Search with Test engine")
+        equal(d.shows("Page 77"), True, "the search went to the engine")
+    finally:
+        d.stop()
+        d.start()
+        d.menu("Settings")
+        d.tap("DuckDuckGo")
+
+
+def check_days(d):
+    """History is grouped by day and can be searched."""
+    d.fresh()
+    d.link(SITE + "/page/4001")
+    d.link(SITE + "/page/4002")
+    d.menu("History")
+    equal(d.shows("Today"), True, "a heading for today")
+    d.type("historySearch", "4001")
+    text = d.layout()
+    # Quoted as a row; the page behind the list is in the layout too.
+    equal(('Text "Page 4001"' in text, 'Text "Page 4002"' in text), (True, False), "pages found by the search")
 
 
 def check_history(d):
@@ -415,6 +522,11 @@ def check_permissions(d):
     """An answer is remembered for the site and can be changed in the site panel."""
     d.fresh()
     d.link(SITE + "/permission", wait=3)
+    d.tap_id("security2")
+    if "#site_camera" in d.layout():  # an answer from an earlier run
+        d.tap_id("site_camera")
+        d.tap("Ask")
+    d.back()
     d.tap("Ask for the camera")
     if d.shows("Block", tries=2):
         d.tap("Block")

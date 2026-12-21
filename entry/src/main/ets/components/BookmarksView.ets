@@ -86,7 +86,11 @@ export struct BookmarksView {
     }
     const added: number = await BookmarkStore.importTree(nodes);
     await this.reload();
-    this.onToast(added === 1 ? '1 bookmark imported' : added + ' bookmarks imported');
+    if (added === 0) {
+      this.onToast('You already have these bookmarks');
+    } else {
+      this.onToast(added === 1 ? '1 bookmark imported' : added + ' bookmarks imported');
+    }
   }
 
   private async exportFile(): Promise<void> {
