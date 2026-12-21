@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+let nextRequestId: number = 1;
+
 export enum DialogKind {
   MESSAGE = 0,
   CONFIRM = 1,
@@ -16,6 +18,8 @@ export enum DialogKind {
  * so the browser never depends on system sub-window dialogs.
  */
 export class DialogRequest {
+  /** Tells two requests apart, even with the same text. */
+  id: number = nextRequestId++;
   kind: DialogKind = DialogKind.MESSAGE;
   title: string = '';
   message: string = '';

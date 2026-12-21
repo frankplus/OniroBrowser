@@ -6,7 +6,11 @@
  * written back to preferences so they survive a restart.
  */
 import { SEARCH_ENGINES, SearchEngine } from '../common/Types';
+import { common } from '@kit.AbilityKit';
+import { webview } from '@kit.ArkWeb';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { BrowserStore } from './BrowserStore';
+import { Logger } from '../common/Logger';
 
 export class SettingsKeys {
   static readonly ENGINE: string = 'engineIndex';
@@ -22,8 +26,26 @@ export class SettingsKeys {
 }
 
 export class Settings {
-  /** Load persisted values into AppStorage. Call once, before the first build. */
-  static async load(): Promise<void> {
+  private static loading: Promise<void> | undefined = undefined;
+
+  /** Open storage and load the settings. Call when the ability is created, before the page. */
+  static start(context: common.Context): void {
+    Settings.loading = BrowserStore.init(context)
+      .catch((err: BusinessError) => {
+        Logger.error('store init failed: ' + err.message);
+      })
+      .then(() => Settings.load())
+      .catch((err: BusinessError) => {
+        Logger.error('settings load failed: ' + err.message);
+      });
+  }
+
+  /** Resolves when stored settings and the saved session can be read. Never rejects. */
+  static whenReady(): Promise<void> {
+    return Settings.loading ?? Promise.resolve();
+  }
+
+  private static async load(): Promise<void> {
     AppStorage.setOrCreate(SettingsKeys.ENGINE, await BrowserStore.getNumber(SettingsKeys.ENGINE, 0));
     AppStorage.setOrCreate(SettingsKeys.DESKTOP, await BrowserStore.getBool(SettingsKeys.DESKTOP, false));
     AppStorage.setOrCreate(SettingsKeys.THEME, await BrowserStore.getNumber(SettingsKeys.THEME, 0));
@@ -34,6 +56,23 @@ export class Settings {
       await BrowserStore.getBool(SettingsKeys.THIRD_PARTY_COOKIES, false));
     AppStorage.setOrCreate(SettingsKeys.MAX_LIVE_TABS, await BrowserStore.getNumber(SettingsKeys.MAX_LIVE_TABS, 6));
     Settings.refreshDarkFlag();
+    Settings.applyCookiePolicy();
+    Logger.info('browser data ready');
+  }
+
+  static setThirdPartyCookies(allowed: boolean): void {
+    Settings.setBool(SettingsKeys.THIRD_PARTY_COOKIES, allowed);
+    Settings.applyCookiePolicy();
+  }
+
+  /** The engine forgets this policy when the process ends, so it is set on every start. */
+  private static applyCookiePolicy(): void {
+    try {
+      webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(
+        Settings.bool(SettingsKeys.THIRD_PARTY_COOKIES, false));
+    } catch (err) {
+      Logger.warn('cookie policy: ' + (err as BusinessError).message);
+    }
   }
 
   static engine(): SearchEngine {

@@ -9,6 +9,7 @@ import { relationalStore, preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BookmarkEntry, HistoryEntry, SessionRecord } from '../common/Types';
+import { SessionPlan } from './SessionPlan';
 import { Logger } from '../common/Logger';
 
 const CREATE_HISTORY: string = 'CREATE TABLE IF NOT EXISTS history (' +
@@ -26,6 +27,11 @@ export class BrowserStore {
   private static prefs: preferences.Preferences | undefined = undefined;
 
   static async init(context: common.Context): Promise<void> {
+    // Settings and the session come first and stand alone: a damaged history
+    // database must not take the user's tabs with it.
+    if (BrowserStore.prefs === undefined) {
+      BrowserStore.prefs = await preferences.getPreferences(context, PREF_STORE);
+    }
     if (BrowserStore.rdb !== undefined) {
       return;
     }
@@ -38,7 +44,6 @@ export class BrowserStore {
     await store.executeSql(CREATE_HISTORY_INDEX);
     await store.executeSql(CREATE_BOOKMARKS);
     BrowserStore.rdb = store;
-    BrowserStore.prefs = await preferences.getPreferences(context, PREF_STORE);
     Logger.info('store ready');
   }
 
@@ -255,15 +260,6 @@ export class BrowserStore {
   }
 
   static async loadSession(): Promise<SessionRecord | undefined> {
-    const raw: string = await BrowserStore.getString(KEY_SESSION, '');
-    if (raw.length === 0) {
-      return undefined;
-    }
-    try {
-      return JSON.parse(raw) as SessionRecord;
-    } catch (err) {
-      Logger.warn('session parse failed');
-      return undefined;
-    }
+    return SessionPlan.parse(await BrowserStore.getString(KEY_SESSION, ''));
   }
 }

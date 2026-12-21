@@ -5,6 +5,8 @@
  * Browser chrome: the omnibox row on top and the navigation bar at the bottom.
  */
 import { BrowserTab } from '../model/BrowserTab';
+import { NavigationController } from '../controller/NavigationController';
+import { PageSecurity } from '../model/PageSecurity';
 import { SettingsKeys } from '../model/Settings';
 import { Metrics, Palette, Theme } from '../common/Theme';
 import { UrlUtils } from '../common/UrlUtils';
@@ -15,8 +17,9 @@ export const OMNIBOX_ID: string = 'omniboxInput';
 @Component
 export struct TopBar {
   @ObjectLink tab: BrowserTab;
-  @Link omniText: string;
-  @Link @Watch('onEditingChanged') editing: boolean;
+  @ObjectLink nav: NavigationController;
+  /** The same flag as `nav.editing`, passed by value so it can be watched. */
+  @Prop @Watch('onEditingChanged') editing: boolean;
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   onGo: (text: string) => void = () => {};
   onTextChanged: (text: string) => void = () => {};
@@ -36,16 +39,16 @@ export struct TopBar {
     Column() {
       Row({ space: 6 }) {
         Row({ space: 6 }) {
-          Image(this.editing ? $r('app.media.ic_search') :
-            (this.tab.secure && this.tab.errorText.length === 0 ? $r('app.media.ic_lock') :
-              $r('app.media.ic_globe')))
+          Image(this.editing ? $r('app.media.ic_search') : ChromeStyles.securityIcon(this.tab.shownSecurity()))
             .width(15)
             .height(15)
-            .fillColor(this.tab.secure && this.tab.errorText.length === 0 && !this.editing ? '#1E8E3E' :
-              Theme.of(this.isDark).textDim)
+            .fillColor(this.editing ? Theme.of(this.isDark).textDim :
+              ChromeStyles.securityColor(this.tab.shownSecurity(), Theme.of(this.isDark)))
+            .id('security' + this.tab.shownSecurity())
+            .accessibilityText(ChromeStyles.securityLabel(this.tab.shownSecurity()))
             .margin({ left: 12 })
 
-          TextInput({ text: this.omniText, placeholder: 'Search or enter address',
+          TextInput({ text: this.nav.text, placeholder: 'Search or enter address',
             controller: this.inputController })
             .id(OMNIBOX_ID)
             .layoutWeight(1)
@@ -61,25 +64,24 @@ export struct TopBar {
             .selectAll(true)
             .maxLines(1)
             .onFocus(() => {
-              this.editing = true;
               this.onEditingStart();
             })
             .onChange((value: string) => {
-              this.omniText = value;
+              this.nav.text = value;
               this.onTextChanged(value);
             })
             .onSubmit(() => {
-              this.onGo(this.omniText);
+              this.onGo(this.nav.text);
             })
 
-          if (this.editing && this.omniText.length > 0) {
+          if (this.editing && this.nav.text.length > 0) {
             Image($r('app.media.ic_close'))
               .width(16)
               .height(16)
               .fillColor(Theme.of(this.isDark).textDim)
               .margin({ right: 10 })
               .onClick(() => {
-                this.omniText = '';
+                this.nav.text = '';
                 this.onTextChanged('');
               })
           }
@@ -191,6 +193,7 @@ export struct BottomBar {
       Row() {
         Stack() {
           Text(this.tabCount > 99 ? '99' : this.tabCount.toString())
+            .id('tabCount')
             .fontSize(12)
             .fontWeight(FontWeight.Bold)
             .fontColor(Theme.of(this.isDark).text)
@@ -329,7 +332,30 @@ export struct OverlayHeader {
 }
 
 export class ChromeStyles {
-  static palette(isDark: boolean): Palette {
-    return Theme.of(isDark);
+  static securityIcon(security: PageSecurity): Resource {
+    if (security === PageSecurity.SECURE) {
+      return $r('app.media.ic_lock');
+    }
+    return security === PageSecurity.CERT_EXCEPTION ? $r('app.media.warning') : $r('app.media.ic_globe');
+  }
+
+  static securityLabel(security: PageSecurity): string {
+    switch (security) {
+      case PageSecurity.SECURE:
+        return 'Connection is secure';
+      case PageSecurity.INSECURE:
+        return 'Connection is not secure';
+      case PageSecurity.CERT_EXCEPTION:
+        return 'Certificate error ignored';
+      default:
+        return 'No connection information';
+    }
+  }
+
+  static securityColor(security: PageSecurity, palette: Palette): ResourceColor {
+    if (security === PageSecurity.SECURE) {
+      return '#1E8E3E';
+    }
+    return security === PageSecurity.CERT_EXCEPTION ? palette.danger : palette.textDim;
   }
 }

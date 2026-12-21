@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
  * SPDX-License-Identifier: Apache-2.0
  *
- * The browser shell: tab ownership, omnibox routing, overlays and the
- * memory policy that decides which tabs keep a live renderer.
+ * The browser shell: lays out the chrome, the pages and the overlays, and
+ * connects them to the controllers that hold the state.
  */
 import { webview } from '@kit.ArkWeb';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -13,22 +13,18 @@ import { BrowserTab } from '../model/BrowserTab';
 import { BrowserStore } from '../model/BrowserStore';
 import { Settings, SettingsKeys } from '../model/Settings';
 import { DialogRequest } from '../model/DialogRequest';
-import {
-  BookmarkEntry,
-  HistoryEntry,
-  OverlayKind,
-  SessionRecord,
-  SessionTabRecord,
-  Suggestion,
-  SuggestionKind
-} from '../common/Types';
+import { OverlayKind, Suggestion } from '../common/Types';
 import { Theme } from '../common/Theme';
 import { DownloadTarget } from '../common/Downloads';
 import { UrlUtils } from '../common/UrlUtils';
 import { Logger } from '../common/Logger';
+import { DialogQueue } from '../controller/DialogQueue';
+import { NavigationController } from '../controller/NavigationController';
+import { SessionController } from '../controller/SessionController';
+import { TabManager } from '../controller/TabManager';
 import { BottomBar, OMNIBOX_ID, TopBar } from '../components/Chrome';
 import { WebTabView } from '../components/WebTabView';
-import { HomeView } from '../components/HomeView';
+import { HomeLayer } from '../components/HomeView';
 import { TabSwitcher } from '../components/TabSwitcher';
 import { BookmarksView, HistoryView } from '../components/ListViews';
 import { SettingsView } from '../components/SettingsView';
@@ -37,43 +33,53 @@ import { DialogHost, FindBar, LinkMenu, MenuSheet, SaveToGalleryBar, SuggestionL
 @Entry
 @Component
 struct Index {
-  @State tabs: BrowserTab[] = [];
-  @State activeTabRef: BrowserTab = new BrowserTab('');
-  @State activeId: number = 0;
+  @State tabs: TabManager = new TabManager();
+  @State nav: NavigationController = new NavigationController(this.tabs);
+  @State dialogs: DialogQueue = new DialogQueue();
   @State overlayKind: number = OverlayKind.NONE;
-  @State editing: boolean = false;
-  @State omniText: string = '';
-  @State suggestions: Suggestion[] = [];
-  @State dialog: DialogRequest | undefined = undefined;
   @State toastMessage: string = '';
   @State pendingGallerySave: DownloadTarget | undefined = undefined;
   @State findVisible: boolean = false;
-  @State bookmarked: boolean = false;
   @State linkMenuUrl: string = '';
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   @StorageLink('pendingUrl') @Watch('onPendingUrl') pendingUrl: string = '';
   @StorageLink('memoryPressure') @Watch('onMemoryPressure') memoryPressure: number = 0;
+  private session: SessionController = new SessionController(this.tabs);
   private queryListener: mediaquery.MediaQueryListener | undefined = undefined;
-  private sessionTimer: number = -1;
   private toastTimer: number = -1;
-  private sessionApplied: boolean = false;
 
   // ------------------------------------------------------------- lifecycle
 
   aboutToAppear(): void {
     Settings.refreshDarkFlag();
     this.watchSystemTheme();
-    const first: BrowserTab = new BrowserTab('');
-    this.tabs.push(first);
-    this.setActive(first);
-    this.restoreSession();
-    if (this.pendingUrl.length > 0) {
-      this.onPendingUrl();
-    }
+    this.tabs.setListener({
+      onActiveChanged: (): void => {
+        this.findVisible = false;
+        this.linkMenuUrl = '';
+        this.dialogs.setActiveTab(this.tabs.active.id);
+        this.nav.onActiveChanged();
+      },
+      onTabsChanged: (): void => {
+        this.session.scheduleSave();
+      },
+      onPageGone: (tabId: number): void => {
+        this.dialogs.cancelForTab(tabId);
+      }
+    });
+    this.dialogs.setActiveTab(this.tabs.active.id);
+    // A link that started the browser opens at once; the restored tabs join it.
+    this.onPendingUrl();
+    this.session.restore();
+  }
+
+  onPageHide(): void {
+    // The system may end the app in the background without another word.
+    this.session.saveNow();
   }
 
   aboutToDisappear(): void {
-    this.saveSessionNow();
+    this.session.saveNow();
     if (this.queryListener !== undefined) {
       this.queryListener.off('change');
     }
@@ -99,30 +105,19 @@ struct Index {
       return;
     }
     this.pendingUrl = '';
-    this.sessionApplied = true;
-    this.openInNewTab(url, true);
+    this.overlayKind = OverlayKind.NONE;
+    this.tabs.open(url, true);
   }
 
   onMemoryPressure(): void {
-    if (this.memoryPressure === 0) {
-      return;
-    }
-    let freed: number = 0;
-    for (const tab of this.tabs) {
-      if (tab.id !== this.activeId && tab.alive && !tab.sleeping) {
-        tab.discard();
-        freed++;
-      }
-    }
-    if (freed > 0) {
-      Logger.info('memory pressure: put ' + freed + ' tabs to sleep');
+    if (this.memoryPressure > 0) {
+      this.tabs.sleepBackground();
     }
   }
 
   onBackPress(): boolean {
-    if (this.dialog !== undefined) {
-      this.dialog.cancel();
-      this.dialog = undefined;
+    if (this.dialogs.isOpen()) {
+      this.dialogs.cancelShown();
       return true;
     }
     if (this.linkMenuUrl.length > 0) {
@@ -133,138 +128,45 @@ struct Index {
       this.overlayKind = OverlayKind.NONE;
       return true;
     }
-    if (this.editing) {
-      this.cancelEditing();
+    if (this.nav.editing) {
+      this.nav.cancelEditing();
       return true;
     }
     if (this.findVisible) {
       this.closeFind();
       return true;
     }
-    const tab: BrowserTab = this.activeTab();
+    const tab: BrowserTab = this.tabs.active;
     if (tab.back()) {
       return true;
     }
     if (!tab.isHome) {
-      tab.goHome();
-      this.syncOmnibox();
+      this.goHome();
       return true;
     }
-    if (this.tabs.length > 1) {
-      this.closeTab(tab.id);
+    if (this.tabs.tabs.length > 1) {
+      this.tabs.close(tab.id);
       return true;
     }
     return false;
   }
 
-  // ------------------------------------------------------------------ tabs
+  // --------------------------------------------------------------- actions
 
-  private activeTab(): BrowserTab {
-    return this.activeTabRef;
-  }
-
-  /** Single place that moves the active marker, so @ObjectLink stays bound. */
-  private setActive(tab: BrowserTab): void {
-    this.activeTabRef = tab;
-    this.activeId = tab.id;
-  }
-
-  private openInNewTab(url: string, foreground: boolean): void {
-    const tab: BrowserTab = new BrowserTab(url);
-    this.tabs.push(tab);
-    if (foreground) {
-      this.selectTab(tab.id);
-    }
-    this.enforceTabBudget();
-    this.scheduleSessionSave();
-  }
-
-  private selectTab(id: number): void {
-    for (const tab of this.tabs) {
-      if (tab.id === id) {
-        tab.revive();
-        tab.lastUsed = new Date().getTime();
-        this.setActive(tab);
-        this.editing = false;
-        this.findVisible = false;
-        this.syncOmnibox();
-        this.enforceTabBudget();
-        this.refreshBookmarkState();
-        this.scheduleSessionSave();
-        return;
-      }
+  private navigate(text: string): void {
+    if (this.nav.go(text)) {
+      this.session.scheduleSave();
     }
   }
 
-  private closeTab(id: number): void {
-    let index: number = -1;
-    for (let i = 0; i < this.tabs.length; i++) {
-      if (this.tabs[i].id === id) {
-        index = i;
-        break;
-      }
-    }
-    if (index < 0) {
-      return;
-    }
-    // Tearing down a Web component while its renderer is live blocks the UI
-    // thread inside the engine, so the renderer goes first.
-    this.tabs[index].prepareForClose();
-    this.tabs.splice(index, 1);
-    if (this.tabs.length === 0) {
-      const fresh: BrowserTab = new BrowserTab('');
-      this.tabs.push(fresh);
-      this.setActive(fresh);
-      this.syncOmnibox();
-    } else if (this.activeId === id) {
-      const next: number = index < this.tabs.length ? index : this.tabs.length - 1;
-      this.selectTab(this.tabs[next].id);
-    }
-    this.scheduleSessionSave();
-  }
-
-  private closeAllTabs(): void {
-    for (const tab of this.tabs) {
-      tab.prepareForClose();
-    }
-    this.tabs = [];
-    const fresh: BrowserTab = new BrowserTab('');
-    this.tabs.push(fresh);
-    this.setActive(fresh);
-    this.overlayKind = OverlayKind.NONE;
-    this.syncOmnibox();
-    this.scheduleSessionSave();
-  }
-
-  /** Keep at most `maxLiveTabs` renderers alive, oldest first to sleep. */
-  private enforceTabBudget(): void {
-    const budget: number = Settings.number(SettingsKeys.MAX_LIVE_TABS, 6);
-    const live: BrowserTab[] = [];
-    for (const tab of this.tabs) {
-      if (tab.alive && !tab.sleeping && !tab.isHome && tab.id !== this.activeId) {
-        live.push(tab);
-      }
-    }
-    if (live.length + 1 <= budget) {
-      return;
-    }
-    live.sort((a: BrowserTab, b: BrowserTab) => a.lastUsed - b.lastUsed);
-    const excess: number = live.length + 1 - budget;
-    for (let i = 0; i < excess; i++) {
-      live[i].discard();
-    }
-  }
-
-  // ------------------------------------------------------------- omnibox
-
-  private syncOmnibox(): void {
-    const tab: BrowserTab = this.activeTab();
-    this.omniText = tab.isHome ? '' : UrlUtils.pretty(tab.url);
+  private goHome(): void {
+    this.nav.goHome();
+    this.session.scheduleSave();
   }
 
   private focusOmnibox(): void {
-    this.editing = true;
-    this.updateSuggestions('');
+    this.nav.editing = true;
+    this.nav.suggest('');
     try {
       this.getUIContext().getFocusController().requestFocus(OMNIBOX_ID);
     } catch (err) {
@@ -272,96 +174,9 @@ struct Index {
     }
   }
 
-  private cancelEditing(): void {
-    this.editing = false;
-    this.suggestions = [];
-    this.syncOmnibox();
-  }
-
-  private navigate(text: string): void {
-    const target: string = UrlUtils.toNavigationUrl(text, Settings.engine());
-    if (target.length === 0) {
-      return;
-    }
-    const tab: BrowserTab = this.activeTab();
-    tab.lastUsed = new Date().getTime();
-    tab.navigate(target);
-    this.editing = false;
-    this.suggestions = [];
-    this.omniText = UrlUtils.pretty(target);
-    this.enforceTabBudget();
-    this.refreshBookmarkState();
-    this.scheduleSessionSave();
-  }
-
-  private updateSuggestions(query: string): void {
-    const trimmed: string = query.trim();
-    if (trimmed.length === 0) {
-      BrowserStore.recentHistory(8).then((rows: HistoryEntry[]) => {
-        if (this.editing) {
-          this.suggestions = rows.map((entry: HistoryEntry) => new Suggestion(SuggestionKind.HISTORY,
-            entry.title.length > 0 ? entry.title : UrlUtils.shortHost(entry.url),
-            UrlUtils.pretty(entry.url), entry.url));
-        }
-      });
-      return;
-    }
-    const head: Suggestion[] = [];
-    if (UrlUtils.looksLikeUrl(trimmed)) {
-      head.push(new Suggestion(SuggestionKind.DIRECT, trimmed, 'Open this address',
-        UrlUtils.toNavigationUrl(trimmed, Settings.engine())));
-    }
-    head.push(new Suggestion(SuggestionKind.SEARCH, trimmed, 'Search with ' + Settings.engine().name,
-      Settings.engine().queryUrl + encodeURIComponent(trimmed)));
-    this.suggestions = head;
-    BrowserStore.searchHistory(trimmed, 6).then((rows: HistoryEntry[]) => {
-      if (!this.editing) {
-        return;
-      }
-      const merged: Suggestion[] = head.slice();
-      for (const entry of rows) {
-        merged.push(new Suggestion(SuggestionKind.HISTORY,
-          entry.title.length > 0 ? entry.title : UrlUtils.shortHost(entry.url),
-          UrlUtils.pretty(entry.url), entry.url));
-      }
-      this.suggestions = merged;
-    });
-  }
-
-  // ------------------------------------------------------- bookmarks/toast
-
-  private refreshBookmarkState(): void {
-    const tab: BrowserTab = this.activeTab();
-    if (tab.isHome || tab.url.length === 0) {
-      this.bookmarked = false;
-      return;
-    }
-    BrowserStore.isBookmarked(tab.url).then((exists: boolean) => {
-      this.bookmarked = exists;
-    });
-  }
-
-  private toggleBookmark(): void {
-    const tab: BrowserTab = this.activeTab();
-    if (tab.isHome || tab.url.length === 0) {
-      this.showToast('Nothing to bookmark');
-      return;
-    }
-    const url: string = tab.url;
-    const title: string = tab.label();
-    BrowserStore.isBookmarked(url).then((exists: boolean) => {
-      if (exists) {
-        BrowserStore.removeBookmark(url).then(() => {
-          this.bookmarked = false;
-          this.showToast('Bookmark removed');
-        });
-      } else {
-        BrowserStore.addBookmark(url, title).then(() => {
-          this.bookmarked = true;
-          this.showToast('Bookmarked');
-        });
-      }
-    });
+  private closeFind(): void {
+    this.findVisible = false;
+    this.tabs.active.find('');
   }
 
   private showToast(message: string): void {
@@ -375,144 +190,29 @@ struct Index {
     }, 2200);
   }
 
-  // ----------------------------------------------------------- find in page
-
-  private runFind(text: string): void {
-    const tab: BrowserTab = this.activeTab();
-    if (!tab.attached) {
-      return;
-    }
-    try {
-      if (text.length === 0) {
-        tab.controller.clearMatches();
-        tab.matchCount = 0;
-        tab.matchIndex = 0;
-      } else {
-        tab.matchIndex = 0;
-        tab.controller.searchAllAsync(text);
-      }
-    } catch (err) {
-      Logger.warn('find: ' + (err as BusinessError).message);
-    }
-  }
-
-  private findNext(forward: boolean): void {
-    const tab: BrowserTab = this.activeTab();
-    if (!tab.attached) {
-      return;
-    }
-    try {
-      tab.controller.searchNext(forward);
-      if (tab.matchCount > 0) {
-        if (forward) {
-          tab.matchIndex = tab.matchIndex >= tab.matchCount ? 1 : tab.matchIndex + 1;
-        } else {
-          tab.matchIndex = tab.matchIndex <= 1 ? tab.matchCount : tab.matchIndex - 1;
-        }
-      }
-    } catch (err) {
-      Logger.warn('find next: ' + (err as BusinessError).message);
-    }
-  }
-
-  private closeFind(): void {
-    const tab: BrowserTab = this.activeTab();
-    this.findVisible = false;
-    if (tab.attached) {
-      try {
-        tab.controller.clearMatches();
-      } catch (err) {
-        Logger.warn('clear matches: ' + (err as BusinessError).message);
-      }
-    }
-    tab.matchCount = 0;
-    tab.matchIndex = 0;
-  }
-
-  // --------------------------------------------------------------- session
-
-  private restoreSession(): void {
-    if (!Settings.bool(SettingsKeys.RESTORE, true)) {
-      return;
-    }
-    BrowserStore.loadSession().then((record: SessionRecord | undefined) => {
-      if (record === undefined || this.sessionApplied) {
-        return;
-      }
-      const restored: BrowserTab[] = [];
-      for (const item of record.tabs) {
-        if (item.url.length > 0) {
-          restored.push(BrowserTab.restored(item.url, item.title));
-        }
-      }
-      if (restored.length === 0) {
-        return;
-      }
-      this.sessionApplied = true;
-      this.tabs = restored;
-      let index: number = record.activeIndex;
-      if (index < 0 || index >= restored.length) {
-        index = 0;
-      }
-      this.selectTab(restored[index].id);
-      Logger.info('restored ' + restored.length + ' tabs');
-    });
-  }
-
-  private scheduleSessionSave(): void {
-    if (this.sessionTimer >= 0) {
-      clearTimeout(this.sessionTimer);
-    }
-    this.sessionTimer = setTimeout(() => {
-      this.sessionTimer = -1;
-      this.saveSessionNow();
-    }, 1200);
-  }
-
-  private saveSessionNow(): void {
-    const items: SessionTabRecord[] = [];
-    let activeIndex: number = 0;
-    for (const tab of this.tabs) {
-      if (tab.isHome || tab.url.length === 0) {
-        continue;
-      }
-      if (tab.id === this.activeId) {
-        activeIndex = items.length;
-      }
-      items.push({ url: tab.url, title: tab.label() });
-    }
-    const record: SessionRecord = { tabs: items, activeIndex: activeIndex };
-    BrowserStore.saveSession(record);
-  }
-
   // ------------------------------------------------------------------ view
 
   build() {
     Stack() {
       Column() {
         TopBar({
-          tab: this.activeTab(),
-          omniText: this.omniText,
-          editing: this.editing,
+          tab: this.tabs.active,
+          nav: this.nav,
+          editing: this.nav.editing,
           onGo: (text: string): void => {
             this.navigate(text);
           },
           onTextChanged: (text: string): void => {
-            this.updateSuggestions(text);
+            this.nav.suggest(text);
           },
           onEditingStart: (): void => {
-            // Editing works on the real URL, not the shortened display form.
-            const tab: BrowserTab = this.activeTab();
-            if (!tab.isHome && tab.url.length > 0) {
-              this.omniText = tab.url;
-            }
-            this.updateSuggestions(this.omniText);
+            this.nav.beginEditing();
           },
           onCancelEdit: (): void => {
-            this.cancelEditing();
+            this.nav.cancelEditing();
           },
           onStopOrReload: (): void => {
-            const tab: BrowserTab = this.activeTab();
+            const tab: BrowserTab = this.tabs.active;
             if (tab.loading) {
               tab.stop();
             } else if (tab.isHome) {
@@ -525,12 +225,12 @@ struct Index {
 
         if (this.findVisible) {
           FindBar({
-            tab: this.activeTab(),
+            tab: this.tabs.active,
             onSearch: (text: string): void => {
-              this.runFind(text);
+              this.tabs.active.find(text);
             },
             onNext: (forward: boolean): void => {
-              this.findNext(forward);
+              this.tabs.active.findNext(forward);
             },
             onClose: (): void => {
               this.closeFind();
@@ -539,25 +239,21 @@ struct Index {
         }
 
         Stack() {
-          ForEach(this.tabs, (tab: BrowserTab) => {
+          ForEach(this.tabs.tabs, (tab: BrowserTab) => {
             Column() {
               WebTabView({
                 tab: tab,
-                active: tab.id === this.activeId,
+                active: tab.id === this.tabs.active.id,
                 onVisit: (url: string, title: string): void => {
                   BrowserStore.addVisit(url, title);
-                  if (tab.id === this.activeId && !this.editing) {
-                    this.omniText = UrlUtils.pretty(url);
-                    this.refreshBookmarkState();
+                  if (tab.id === this.tabs.active.id && !this.nav.editing) {
+                    this.nav.text = UrlUtils.pretty(url);
+                    this.nav.refreshBookmark();
                   }
-                  this.scheduleSessionSave();
+                  this.session.scheduleSave();
                 },
                 onDialog: (request: DialogRequest): void => {
-                  if (tab.id === this.activeId) {
-                    this.dialog = request;
-                  } else {
-                    request.cancel();
-                  }
+                  this.dialogs.enqueue(tab.id, request);
                 },
                 onToast: (message: string): void => {
                   this.showToast(message);
@@ -566,26 +262,16 @@ struct Index {
                   this.pendingGallerySave = target;
                 },
                 onNewWindow: (targetUrl: string): webview.WebviewController => {
-                  const popup: BrowserTab = new BrowserTab('');
-                  popup.isHome = false;
-                  popup.alive = true;
-                  popup.initialUrl = 'about:blank';
-                  popup.url = targetUrl;
-                  popup.title = UrlUtils.shortHost(targetUrl);
-                  this.tabs.push(popup);
-                  this.setActive(popup);
-                  this.omniText = UrlUtils.pretty(targetUrl);
-                  this.enforceTabBudget();
-                  return popup.controller;
+                  return this.tabs.openPopup(targetUrl).controller;
                 },
                 onWindowExit: (tabId: number): void => {
-                  this.closeTab(tabId);
+                  this.tabs.close(tabId);
                 },
                 onActivateRequest: (tabId: number): void => {
-                  this.selectTab(tabId);
+                  this.tabs.select(tabId);
                 },
                 onLinkMenu: (linkUrl: string): void => {
-                  if (tab.id === this.activeId) {
+                  if (tab.id === this.tabs.active.id) {
                     this.linkMenuUrl = linkUrl;
                   }
                 }
@@ -593,23 +279,22 @@ struct Index {
             }
             .width('100%')
             .height('100%')
-            .visibility(tab.id === this.activeId ? Visibility.Visible : Visibility.Hidden)
+            .visibility(tab.id === this.tabs.active.id ? Visibility.Visible : Visibility.Hidden)
           }, (tab: BrowserTab) => tab.id.toString())
 
-          if (this.activeTab().isHome) {
-            HomeView({
-              onOpen: (url: string): void => {
-                this.navigate(url);
-              },
-              onFocusOmnibox: (): void => {
-                this.focusOmnibox();
-              }
-            })
-          }
+          HomeLayer({
+            tab: this.tabs.active,
+            onOpen: (url: string): void => {
+              this.navigate(url);
+            },
+            onFocusOmnibox: (): void => {
+              this.focusOmnibox();
+            }
+          })
 
-          if (this.editing) {
+          if (this.nav.editing) {
             SuggestionList({
-              suggestions: this.suggestions,
+              suggestions: this.nav.suggestions,
               onPick: (suggestion: Suggestion): void => {
                 this.navigate(suggestion.target);
               }
@@ -621,28 +306,26 @@ struct Index {
         .alignContent(Alignment.TopStart)
 
         BottomBar({
-          tab: this.activeTab(),
-          tabCount: this.tabs.length,
+          tab: this.tabs.active,
+          tabCount: this.tabs.tabs.length,
           onBack: (): void => {
-            const tab: BrowserTab = this.activeTab();
+            const tab: BrowserTab = this.tabs.active;
             if (!tab.back() && !tab.isHome) {
-              tab.goHome();
-              this.syncOmnibox();
+              this.goHome();
             }
           },
           onForward: (): void => {
-            this.activeTab().forward();
+            this.tabs.active.forward();
           },
           onHome: (): void => {
-            this.activeTab().goHome();
-            this.syncOmnibox();
+            this.goHome();
           },
           onTabs: (): void => {
-            this.captureThumbnail();
+            this.tabs.active.captureThumbnail();
             this.overlayKind = OverlayKind.TABS;
           },
           onMenu: (): void => {
-            this.refreshBookmarkState();
+            this.nav.refreshBookmark();
             this.overlayKind = OverlayKind.MENU;
           }
         })
@@ -653,22 +336,23 @@ struct Index {
 
       if (this.overlayKind === OverlayKind.TABS) {
         TabSwitcher({
-          tabs: this.tabs,
-          activeId: this.activeId,
+          manager: this.tabs,
+          activeId: this.tabs.active.id,
           onSelect: (id: number): void => {
-            this.selectTab(id);
+            this.tabs.select(id);
             this.overlayKind = OverlayKind.NONE;
           },
           onCloseTab: (id: number): void => {
-            this.closeTab(id);
+            this.tabs.close(id);
           },
           onNewTab: (): void => {
-            this.openInNewTab('', true);
+            this.tabs.open('', true);
             this.overlayKind = OverlayKind.NONE;
             this.focusOmnibox();
           },
           onCloseAll: (): void => {
-            this.closeAllTabs();
+            this.tabs.closeAll();
+            this.overlayKind = OverlayKind.NONE;
           },
           onDismiss: (): void => {
             this.overlayKind = OverlayKind.NONE;
@@ -713,19 +397,21 @@ struct Index {
 
       if (this.overlayKind === OverlayKind.MENU) {
         MenuSheet({
-          bookmarked: this.bookmarked,
-          canClose: this.tabs.length > 1,
+          bookmarked: this.nav.bookmarked,
+          canClose: this.tabs.tabs.length > 1,
           onDismiss: (): void => {
             this.overlayKind = OverlayKind.NONE;
           },
           onNewTab: (): void => {
             this.overlayKind = OverlayKind.NONE;
-            this.openInNewTab('', true);
+            this.tabs.open('', true);
             this.focusOmnibox();
           },
           onToggleBookmark: (): void => {
             this.overlayKind = OverlayKind.NONE;
-            this.toggleBookmark();
+            this.nav.toggleBookmark().then((message: string) => {
+              this.showToast(message);
+            });
           },
           onBookmarks: (): void => {
             this.overlayKind = OverlayKind.BOOKMARKS;
@@ -748,7 +434,7 @@ struct Index {
           },
           onCloseTab: (): void => {
             this.overlayKind = OverlayKind.NONE;
-            this.closeTab(this.activeId);
+            this.tabs.close(this.tabs.active.id);
           }
         })
       }
@@ -764,7 +450,7 @@ struct Index {
           onOpenNewTab: (): void => {
             const target: string = this.linkMenuUrl;
             this.linkMenuUrl = '';
-            this.openInNewTab(target, false);
+            this.tabs.open(target, false);
             this.showToast('Opened in a new tab');
           },
           onCopy: (): void => {
@@ -778,18 +464,21 @@ struct Index {
         })
       }
 
-      if (this.dialog !== undefined) {
+      ForEach(this.dialogs.shown, (request: DialogRequest) => {
         DialogHost({
-          request: this.dialog,
-          onDone: (): void => {
-            this.dialog = undefined;
+          request: request,
+          onConfirm: (text: string): void => {
+            this.dialogs.confirm(request, text);
+          },
+          onCancel: (): void => {
+            this.dialogs.cancel(request);
           }
         })
-      }
+      }, (request: DialogRequest) => request.id.toString())
 
       // Held back while a sheet, dialog or the omnibox is up, so it never sits on top of one.
       if (this.pendingGallerySave !== undefined && this.overlayKind === OverlayKind.NONE &&
-        this.dialog === undefined && !this.editing) {
+        this.dialogs.shown.length === 0 && !this.nav.editing) {
         Column() {
           SaveToGalleryBar({
             target: this.pendingGallerySave,
@@ -835,27 +524,6 @@ struct Index {
       });
     } catch (err) {
       Logger.warn('clipboard: ' + (err as BusinessError).message);
-    }
-  }
-
-  /** Grab a preview of the active tab so the switcher has something to show. */
-  private captureThumbnail(): void {
-    const tab: BrowserTab = this.activeTab();
-    if (!tab.alive || !tab.attached || tab.isHome || tab.sleeping) {
-      return;
-    }
-    try {
-      tab.controller.webPageSnapshot({ id: 'tab' + tab.id, size: { width: 320, height: 420 } },
-        (error: BusinessError, result: webview.SnapshotResult) => {
-          if (error !== undefined && error !== null) {
-            return;
-          }
-          if (result !== undefined && result.imagePixelMap !== undefined) {
-            tab.thumbnail = result.imagePixelMap;
-          }
-        });
-    } catch (err) {
-      Logger.warn('snapshot: ' + (err as BusinessError).message);
     }
   }
 }

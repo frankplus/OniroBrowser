@@ -9,6 +9,8 @@ const SCHEME_RE: RegExp = new RegExp('^[a-zA-Z][a-zA-Z0-9+.-]*:');
 const KNOWN_SCHEMES: string[] = ['http:', 'https:', 'file:', 'data:', 'about:', 'ftp:', 'blob:', 'view-source:'];
 const IPV4_RE: RegExp = new RegExp('^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$');
 const HOSTNAME_RE: RegExp = new RegExp('^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+(:\\d+)?(/.*)?$');
+/** Whitespace and control characters never belong in a well-formed link. */
+const UNSAFE_CHARS_RE: RegExp = new RegExp('[\\u0000-\\u0020\\u007f]');
 const LOCALHOST_RE: RegExp = new RegExp('^localhost(:\\d+)?(/.*)?$');
 
 export class UrlUtils {
@@ -18,13 +20,9 @@ export class UrlUtils {
     if (input.length === 0 || input.includes(' ')) {
       return false;
     }
-    if (SCHEME_RE.test(input)) {
-      return UrlUtils.hasKnownScheme(input);
-    }
-    if (LOCALHOST_RE.test(input) || IPV4_RE.test(input)) {
-      return true;
-    }
-    return HOSTNAME_RE.test(input);
+    // `host:8080` looks like a scheme too, so the host patterns decide about the rest.
+    return UrlUtils.hasKnownScheme(input) || LOCALHOST_RE.test(input) || IPV4_RE.test(input) ||
+      HOSTNAME_RE.test(input);
   }
 
   private static hasKnownScheme(input: string): boolean {
@@ -86,14 +84,40 @@ export class UrlUtils {
     return host;
   }
 
+  /** Scheme, host and port in lower case, or '' for anything but http and https. */
+  static origin(url: string): string {
+    const lower: string = url.toLowerCase();
+    let scheme: string = '';
+    if (lower.startsWith('https://')) {
+      scheme = 'https://';
+    } else if (lower.startsWith('http://')) {
+      scheme = 'http://';
+    } else {
+      return '';
+    }
+    let authority: string = lower.substring(scheme.length).split(new RegExp('[/?#]'))[0];
+    authority = authority.substring(authority.lastIndexOf('@') + 1);
+    const defaultPort: string = scheme === 'https://' ? ':443' : ':80';
+    if (authority.endsWith(defaultPort)) {
+      authority = authority.substring(0, authority.length - defaultPort.length);
+    }
+    return authority.length > 0 ? scheme + authority : '';
+  }
+
+  /**
+   * A link handed over by another app, or '' when it must be refused. Any app
+   * can start the browser with any URI, so only web addresses get through:
+   * file: could read the browser's own data and data: can imitate a site.
+   */
+  static externalUrl(raw: string): string {
+    const url: string = raw.trim();
+    return UNSAFE_CHARS_RE.test(url) || UrlUtils.origin(url).length === 0 ? '' : url;
+  }
+
   /** Host without a leading `www.`, for compact display. */
   static shortHost(url: string): string {
     const host: string = UrlUtils.host(url);
     return host.startsWith('www.') ? host.substring(4) : host;
-  }
-
-  static isSecure(url: string): boolean {
-    return url.startsWith('https://');
   }
 
   static isHome(url: string): boolean {

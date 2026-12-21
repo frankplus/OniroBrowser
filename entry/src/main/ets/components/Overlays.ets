@@ -228,7 +228,8 @@ export struct DialogHost {
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   request: DialogRequest = new DialogRequest(DialogKind.MESSAGE, '', '', () => {}, () => {});
   @State promptText: string = '';
-  onDone: () => void = () => {};
+  onConfirm: (text: string) => void = () => {};
+  onCancel: () => void = () => {};
 
   aboutToAppear(): void {
     this.promptText = this.request.defaultValue;
@@ -267,8 +268,7 @@ export struct DialogHost {
               .fontColor(Theme.of(this.isDark).textDim)
               .padding(10)
               .onClick(() => {
-                this.request.cancel();
-                this.onDone();
+                this.onCancel();
               })
           }
           Text(this.request.confirmLabel)
@@ -277,8 +277,7 @@ export struct DialogHost {
             .fontColor(Theme.of(this.isDark).accent)
             .padding(10)
             .onClick(() => {
-              this.request.confirm(this.promptText);
-              this.onDone();
+              this.onConfirm(this.promptText);
             })
         }
         .width('100%')

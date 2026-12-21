@@ -6,8 +6,8 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.Ab
 import { window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { BrowserStore } from '../model/BrowserStore';
 import { Downloads } from '../common/Downloads';
+import { UrlUtils } from '../common/UrlUtils';
 import { Settings } from '../model/Settings';
 import { Logger } from '../common/Logger';
 
@@ -25,14 +25,8 @@ export default class EntryAbility extends UIAbility {
       Logger.warn('initializeWebEngine: ' + (err as BusinessError).message);
     }
 
-    BrowserStore.init(this.context)
-      .then(() => Settings.load())
-      .then(() => {
-        Logger.info('browser data ready');
-      })
-      .catch((err: BusinessError) => {
-        Logger.error('data init failed: ' + err.message);
-      });
+    // The page waits for this before it restores or saves the session.
+    Settings.start(this.context);
 
     // Move what an earlier run had to leave behind, and drop stale staged files.
     Downloads.sweepPending().catch((err: BusinessError) => {
@@ -49,10 +43,16 @@ export default class EntryAbility extends UIAbility {
   /** Accept http(s) links handed over by other applications. */
   private takeUrlFromWant(want: Want): void {
     const uri: string | undefined = want.uri;
-    if (uri !== undefined && uri.length > 0) {
-      AppStorage.setOrCreate('pendingUrl', uri);
-      Logger.info('opening external link');
+    if (uri === undefined || uri.length === 0) {
+      return;
     }
+    const url: string = UrlUtils.externalUrl(uri);
+    if (url.length === 0) {
+      Logger.warn('refused an external link that is not a web address');
+      return;
+    }
+    AppStorage.setOrCreate('pendingUrl', url);
+    Logger.info('opening external link');
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
