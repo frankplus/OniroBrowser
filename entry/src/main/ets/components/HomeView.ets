@@ -4,6 +4,7 @@
  *
  * The new-tab surface: speed dial plus the most visited sites.
  */
+import { BrowserTab } from '../model/BrowserTab';
 import { DEFAULT_SPEED_DIAL, HistoryEntry, SpeedDialItem } from '../common/Types';
 import { BrowserStore } from '../model/BrowserStore';
 import { Settings, SettingsKeys } from '../model/Settings';
@@ -11,7 +12,7 @@ import { Theme } from '../common/Theme';
 import { UrlUtils } from '../common/UrlUtils';
 
 @Component
-export struct HomeView {
+struct HomeView {
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   @State topSites: HistoryEntry[] = [];
   private dial: SpeedDialItem[] = DEFAULT_SPEED_DIAL;
@@ -23,7 +24,8 @@ export struct HomeView {
   }
 
   refresh(): void {
-    BrowserStore.topSites(8).then((rows: HistoryEntry[]) => {
+    // On a cold start the page is built before storage is open.
+    Settings.whenReady().then(() => BrowserStore.topSites(8)).then((rows: HistoryEntry[]) => {
       this.topSites = rows;
     });
   }
@@ -155,5 +157,22 @@ export struct HomeView {
     .height('100%')
     .scrollBar(BarState.Off)
     .backgroundColor(Theme.of(this.isDark).bg)
+  }
+}
+
+/** Shows the start page while the front tab has no page. Watches the tab itself: the shell only sees tabs change. */
+@Component
+export struct HomeLayer {
+  @ObjectLink tab: BrowserTab;
+  onOpen: (url: string) => void = () => {};
+  onFocusOmnibox: () => void = () => {};
+
+  build() {
+    if (this.tab.isHome) {
+      HomeView({
+        onOpen: this.onOpen,
+        onFocusOmnibox: this.onFocusOmnibox
+      })
+    }
   }
 }

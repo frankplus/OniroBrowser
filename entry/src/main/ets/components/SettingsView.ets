@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
  * SPDX-License-Identifier: Apache-2.0
  */
+import { bundleManager } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { SEARCH_ENGINES, SearchEngine } from '../common/Types';
@@ -24,11 +25,22 @@ export struct SettingsView {
   @StorageLink(SettingsKeys.TEXT_ZOOM) textZoom: number = 100;
   @StorageLink(SettingsKeys.MAX_LIVE_TABS) maxLiveTabs: number = 6;
   @State userAgent: string = '';
+  @State version: string = '';
   onClose: () => void = () => {};
   onToast: (message: string) => void = () => {};
 
   aboutToAppear(): void {
-    this.userAgent = this.desktopMode ? UserAgent.DESKTOP : UserAgent.mobile();
+    this.userAgent = UserAgent.current(this.desktopMode);
+    this.version = SettingsView.appVersion();
+  }
+
+  private static appVersion(): string {
+    try {
+      return bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
+    } catch (err) {
+      Logger.warn('version: ' + (err as BusinessError).message);
+      return '';
+    }
   }
 
   build() {
@@ -216,14 +228,10 @@ export struct SettingsView {
               .alignItems(HorizontalAlign.Start)
 
               Toggle({ type: ToggleType.Switch, isOn: this.thirdPartyCookies })
+                .id('thirdPartyCookies')
                 .selectedColor(Theme.of(this.isDark).accent)
                 .onChange((on: boolean) => {
-                  Settings.setBool(SettingsKeys.THIRD_PARTY_COOKIES, on);
-                  try {
-                    webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(on);
-                  } catch (err) {
-                    Logger.warn('cookie policy: ' + (err as BusinessError).message);
-                  }
+                  Settings.setThirdPartyCookies(on);
                 })
             }
             .width('100%')
@@ -330,7 +338,7 @@ export struct SettingsView {
             .width('100%')
             .padding({ left: 4, top: 18, bottom: 8 })
           Column({ space: 6 }) {
-            Text('Oniro Browser 1.0')
+            Text('Oniro Browser ' + this.version)
               .fontSize(14)
               .fontColor(Theme.of(this.isDark).text)
               .width('100%')

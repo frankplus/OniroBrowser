@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { BrowserTab } from '../model/BrowserTab';
+import { TabManager } from '../controller/TabManager';
 import { SettingsKeys } from '../model/Settings';
 import { Metrics, Theme } from '../common/Theme';
 import { UrlUtils } from '../common/UrlUtils';
@@ -131,7 +132,7 @@ struct TabCard {
 
 @Component
 export struct TabSwitcher {
-  @Link tabs: BrowserTab[];
+  @ObjectLink manager: TabManager;
   @Prop activeId: number;
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   onSelect: (id: number) => void = () => {};
@@ -143,7 +144,7 @@ export struct TabSwitcher {
   build() {
     Column() {
       Row() {
-        Text(this.tabs.length + (this.tabs.length === 1 ? ' tab' : ' tabs'))
+        Text(this.manager.tabs.length + (this.manager.tabs.length === 1 ? ' tab' : ' tabs'))
           .fontSize(17)
           .fontWeight(FontWeight.Medium)
           .fontColor(Theme.of(this.isDark).text)
@@ -161,7 +162,7 @@ export struct TabSwitcher {
 
       Scroll() {
         Grid() {
-          ForEach(this.tabs, (tab: BrowserTab) => {
+          ForEach(this.manager.tabs, (tab: BrowserTab) => {
             GridItem() {
               TabCard({
                 tab: tab,
@@ -180,7 +181,7 @@ export struct TabSwitcher {
         .rowsGap(12)
         .columnsGap(12)
         .width('100%')
-        .height(Math.ceil(this.tabs.length / 2) * 222)
+        .height(Math.ceil(this.manager.tabs.length / 2) * 222)
       }
       .layoutWeight(1)
       .width('100%')

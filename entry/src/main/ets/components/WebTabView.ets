@@ -10,6 +10,7 @@ import { abilityAccessCtrl, common, PermissionRequestResult, Permissions } from 
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BrowserTab } from '../model/BrowserTab';
 import { DialogKind, DialogRequest } from '../model/DialogRequest';
+import { PageSecurity } from '../model/PageSecurity';
 import { SettingsKeys } from '../model/Settings';
 import { Theme } from '../common/Theme';
 import { Downloads, DownloadTarget } from '../common/Downloads';
@@ -59,7 +60,7 @@ export struct WebTabView {
       return;
     }
     try {
-      this.tab.controller.setCustomUserAgent(this.desktopMode ? UserAgent.DESKTOP : UserAgent.mobile());
+      this.tab.controller.setCustomUserAgent(UserAgent.current(this.desktopMode));
       this.tab.reload();
     } catch (err) {
       Logger.warn('user agent switch failed: ' + (err as BusinessError).message);
@@ -100,7 +101,7 @@ export struct WebTabView {
     const tab: BrowserTab = this.tab;
     tab.attached = true;
     try {
-      tab.controller.setCustomUserAgent(this.desktopMode ? UserAgent.DESKTOP : UserAgent.mobile());
+      tab.controller.setCustomUserAgent(UserAgent.current(this.desktopMode));
       tab.controller.setDownloadDelegate(this.downloadDelegate);
     } catch (err) {
       Logger.warn('controller setup: ' + (err as BusinessError).message);
@@ -155,7 +156,8 @@ export struct WebTabView {
           .javaScriptAccess(this.jsEnabled)
           .domStorageAccess(true)
           .databaseAccess(true)
-          .fileAccess(true)
+          // Web pages and links have no business in the browser's own files.
+          .fileAccess(false)
           .imageAccess(true)
           .onlineImageAccess(true)
           .geolocationAccess(true)
@@ -176,12 +178,12 @@ export struct WebTabView {
           })
           .onPageBegin((event) => {
             this.tab.loading = true;
+            this.tab.verdict = PageSecurity.NONE;
             this.tab.errorText = '';
             if (UrlUtils.isHome(event.url)) {
               return;
             }
             this.tab.url = event.url;
-            this.tab.secure = UrlUtils.isSecure(event.url);
             this.tab.isHome = false;
           })
           .onProgressChange((event) => {
@@ -194,7 +196,6 @@ export struct WebTabView {
               return;
             }
             this.tab.url = event.url;
-            this.tab.secure = UrlUtils.isSecure(event.url);
             this.tab.syncNavState();
             try {
               const title: string = this.tab.controller.getTitle();
@@ -220,7 +221,9 @@ export struct WebTabView {
             this.tab.syncNavState();
           })
           .onRefreshAccessedHistory((event) => {
-            this.tab.url = event.url;
+            if (!UrlUtils.isHome(event.url)) {
+              this.tab.url = event.url;
+            }
           })
           .onErrorReceive((event) => {
             if (event.request.isMainFrame()) {
@@ -257,10 +260,23 @@ export struct WebTabView {
               () => event.result.handleConfirm(), () => event.result.handleCancel(), '', 'Leave', 'Stay'));
             return true;
           })
-          .onSslErrorEventReceive((event) => {
+          .onSslErrorEvent((event) => {
+            if (!event.isMainFrame) {
+              // The user can only judge the site in the address bar.
+              event.handler.handleCancel();
+              return;
+            }
+            const url: string = event.url;
             this.onDialog(new DialogRequest(DialogKind.SSL, 'Connection is not private',
-              'This site presented an invalid certificate (error ' + event.error + '). Continue anyway?',
+              UrlUtils.shortHost(url) + ' presented an invalid certificate (error ' + event.error +
+                '). Continue anyway?',
               () => event.handler.handleConfirm(), () => event.handler.handleCancel(), '', 'Continue', 'Go back'));
+          })
+          .onDataResubmitted((event) => {
+            // Raised when a page that came from a form is loaded again, also when its tab wakes.
+            this.onDialog(new DialogRequest(DialogKind.CONFIRM, 'Send the form again?',
+              'This page is the result of a form. Loading it again repeats what the form did.',
+              () => event.handler.resend(), () => event.handler.cancel(), '', 'Send again', 'Cancel'));
           })
           .onPermissionRequest((event) => {
             const origin: string = event.request.getOrigin();
@@ -303,8 +319,14 @@ export struct WebTabView {
             return true;
           })
           .onWindowNew((event) => {
-            const controller: webview.WebviewController = this.onNewWindow(event.targetUrl);
-            event.handler.setWebController(controller);
+            if (!event.isUserTrigger) {
+              // The page stays blocked until it gets an answer; null means no window.
+              event.handler.setWebController(null);
+              Logger.info('blocked a pop-up the user did not ask for');
+              this.onToast('Pop-up blocked');
+              return;
+            }
+            event.handler.setWebController(this.onNewWindow(event.targetUrl));
           })
           .onWindowExit(() => {
             this.onWindowExit(this.tab.id);
