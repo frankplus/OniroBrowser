@@ -82,6 +82,26 @@ export default function storeTest() {
       expect(wild.length).assertEqual(0);
     });
 
+    it('clearingARangeKeepsOlderVisits', 0, async () => {
+      // In the future, so that the history already on the device is out of the range.
+      const day: number = 24 * 60 * 60 * 1000;
+      const now: number = Date.now();
+      for (const back of [1, 3]) {
+        await BrowserStore.database()?.executeSql(
+          'INSERT INTO history (url, title, visit_time, visit_count) VALUES (?, ?, ?, 1)',
+          [PAGE + back, 'Range ' + back, now + back * day]);
+      }
+      const before: number = (await BrowserStore.recentHistory(10000)).length;
+      await BrowserStore.clearHistory(now + 2 * day);
+      const after: number = (await BrowserStore.recentHistory(10000)).length;
+      const left: HistoryEntry[] = await BrowserStore.historyMatching('Range ', 5);
+      for (const row of left.filter((item: HistoryEntry) => item.url.startsWith(PAGE))) {
+        await BrowserStore.deleteHistory(row.id);
+      }
+      expect(before - after).assertEqual(1);
+      expect(left.some((item: HistoryEntry) => item.url === PAGE + '1')).assertTrue();
+    });
+
     it('downloadsKeepWhatIsNeededToResume', 0, async () => {
       const record: DownloadRecord = new DownloadRecord(PAGE, 'a.bin', '/nowhere/a.bin', 5, false);
       record.state = DownloadState.PAUSED;

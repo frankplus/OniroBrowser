@@ -403,8 +403,8 @@ export struct SaveToGalleryBar {
   @StorageProp(SettingsKeys.IS_DARK) isDark: boolean = false;
   @ObjectLink target: DownloadRecord;
   @State private busy: boolean = false;
-  /** Told whether the file is in the gallery now, and what to say. */
-  onDone: (saved: boolean, message: string) => void = () => {};
+  /** Told which file, whether it is in the gallery now, and what to say. */
+  onDone: (record: DownloadRecord, saved: boolean, message: string) => void = () => {};
   onDismiss: () => void = () => {};
 
   build() {
@@ -430,16 +430,18 @@ export struct SaveToGalleryBar {
             return;
           }
           if (result !== SaveButtonOnClickResult.SUCCESS) {
-            this.onDone(false, 'Could not get permission to save');
+            this.onDone(this.target, false, 'Could not get permission to save');
             return;
           }
           this.busy = true;
-          Downloads.saveToGallery(this.target.path).then((saved: boolean) => {
+          // The next picture may take over the bar before this one is saved.
+          const record: DownloadRecord = this.target;
+          Downloads.saveToGallery(record.path).then((saved: boolean) => {
             this.busy = false;
-            this.onDone(saved, saved ? 'Saved to Gallery' : 'Could not save to Gallery');
+            this.onDone(record, saved, saved ? 'Saved to Gallery' : 'Could not save to Gallery');
           }).catch(() => {
             this.busy = false;
-            this.onDone(false, 'Could not save to Gallery');
+            this.onDone(record, false, 'Could not save to Gallery');
           });
         })
 

@@ -184,9 +184,10 @@ export struct SiteInfoSheet {
             .padding({ top: 13, bottom: 13 })
             .onClick(() => {
               this.onDismiss();
-              SiteData.clear(this.tab.url, this.tab.incognito);
-              this.tab.reload();
-              this.onToast('Data of this site deleted');
+              SiteData.clear(this.tab).then((message: string) => {
+                this.tab.reload();
+                this.onToast(message);
+              });
             })
         }
         Blank().height(14)

@@ -113,8 +113,8 @@ struct Index {
           this.overlayKind = OverlayKind.DOWNLOADS;
         }));
       },
-      onRestart: (url: string): void => {
-        this.download(url);
+      onRestart: (url: string, incognito: boolean): void => {
+        this.download(url, incognito);
       }
     });
     this.dialogs.setActiveTab(this.tabs.active.id);
@@ -294,9 +294,14 @@ struct Index {
   }
 
   /** The engine downloads through a page, so an empty tab has to fetch the address by opening it. */
-  private download(url: string): void {
-    if (!this.tabs.active.download(url)) {
-      this.tabs.open(url, true);
+  private download(url: string, incognito: boolean): void {
+    const front: BrowserTab = this.tabs.active;
+    if (front.incognito === incognito && front.download(url)) {
+      return;
+    }
+    // The kind of tab decides which cookies are sent and what is remembered.
+    if (!this.tabs.tabs.some((tab: BrowserTab) => tab.incognito === incognito && !tab.sleeping && tab.download(url))) {
+      this.tabs.open(url, true, incognito);
     }
   }
 
@@ -340,12 +345,12 @@ struct Index {
       add($r('app.media.ic_copy'), 'Copy link address', (): void => this.copyLink(link));
       add($r('app.media.ic_share'), 'Share link', (): void => this.share(link, ''));
       if (isPage) {
-        add($r('app.media.ic_download'), 'Download linked file', (): void => this.download(link));
+        add($r('app.media.ic_download'), 'Download linked file', (): void => this.download(link, incognito));
       }
     }
     if (menu.picture.length > 0) {
       const picture: string = menu.picture;
-      add($r('app.media.ic_image'), 'Save picture', (): void => this.download(picture));
+      add($r('app.media.ic_image'), 'Save picture', (): void => this.download(picture, incognito));
       actions.push(new SheetAction($r('app.media.ic_copy'), 'Copy picture', (): void => {
         menu.copyPicture();
         this.showToast('Picture copied');
@@ -735,11 +740,13 @@ struct Index {
         Column() {
           SaveToGalleryBar({
             target: this.pendingGallerySave,
-            onDone: (saved: boolean, message: string): void => {
-              if (saved && this.pendingGallerySave !== undefined) {
-                this.downloads.markInGallery(this.pendingGallerySave);
+            onDone: (record: DownloadRecord, saved: boolean, message: string): void => {
+              if (saved) {
+                this.downloads.markInGallery(record);
               }
-              this.pendingGallerySave = undefined;
+              if (this.pendingGallerySave?.key === record.key) {
+                this.pendingGallerySave = undefined;
+              }
               this.showToast(message);
             },
             onDismiss: (): void => {
@@ -770,7 +777,7 @@ struct Index {
           .justifyContent(FlexAlign.End)
           .padding({ left: 12, right: 12, bottom: 78 })
           .hitTestBehavior(HitTestMode.None)
-        }, (notice: Notice) => notice.message)
+        }, (notice: Notice) => notice.id.toString())
 
       if (this.toastMessage.length > 0) {
         Column() {

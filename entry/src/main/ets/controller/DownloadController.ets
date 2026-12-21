@@ -24,8 +24,8 @@ export interface DownloadListener {
   onStarted: (record: DownloadRecord) => void;
   onFinished: (record: DownloadRecord) => void;
   onFailed: (record: DownloadRecord) => void;
-  /** Fetch this address again from the start. */
-  onRestart: (url: string) => void;
+  /** Fetch this address again from the start, in the same kind of tab. */
+  onRestart: (url: string, incognito: boolean) => void;
 }
 
 /** What the engine holds for a download of this run. */
@@ -54,9 +54,13 @@ export class DownloadController {
   private live: Map<string, LiveDownload> = new Map();
   /** Downloads of an earlier run that were told to continue, by file path. */
   private continued: Map<string, DownloadRecord> = new Map();
+  /** What the user asked of a continued download before the engine reported it, by file path. */
+  private pauseEarly: Set<string> = new Set();
+  private cancelEarly: Set<string> = new Set();
+  private loaded: boolean = false;
   private listener: DownloadListener | undefined = undefined;
-  private delegate: webview.WebDownloadDelegate = this.createDelegate(false);
-  private incognitoDelegate: webview.WebDownloadDelegate = this.createDelegate(true);
+  private delegate: webview.WebDownloadDelegate | undefined = undefined;
+  private incognitoDelegate: webview.WebDownloadDelegate | undefined = undefined;
 
   static shared(): DownloadController {
     if (DownloadController.instance === undefined) {
@@ -69,16 +73,34 @@ export class DownloadController {
     this.listener = listener;
   }
 
+  /**
+   * Made on demand, never in the constructor: `this` is the bare object there, and
+   * an open list would not hear of what the engine's callbacks change through it.
+   */
   delegateFor(incognito: boolean): webview.WebDownloadDelegate {
+    if (this.delegate === undefined || this.incognitoDelegate === undefined) {
+      this.delegate = this.createDelegate(false);
+      this.incognitoDelegate = this.createDelegate(true);
+    }
     return incognito ? this.incognitoDelegate : this.delegate;
+  }
+
+  /** True for the address of a file on its way, which is not a page. */
+  isFetching(url: string): boolean {
+    return this.items.some((item: DownloadRecord) => item.state === DownloadState.RUNNING && item.url === url);
   }
 
   /** Read the stored list. What was running when the app ended can be resumed. */
   async load(): Promise<void> {
+    // The system may create the ability again in a process that still has the list.
+    if (this.loaded) {
+      return;
+    }
+    this.loaded = true;
     await Settings.whenReady();
     try {
       // Downloads continued from an earlier run have no tab to report to.
-      webview.WebDownloadManager.setDownloadDelegate(this.delegate);
+      webview.WebDownloadManager.setDownloadDelegate(this.delegateFor(false));
     } catch (err) {
       Logger.warn('download manager: ' + (err as BusinessError).message);
     }
@@ -90,7 +112,7 @@ export class DownloadController {
     }
     const unfinished: string[] = stored.filter((item: DownloadRecord) => item.state !== DownloadState.DONE)
       .map((item: DownloadRecord) => item.path);
-    const moved: Map<string, string> = Downloads.sweepPending(unfinished);
+    const moved: Map<string, string> = await Downloads.sweepPending(unfinished);
     for (const record of stored) {
       const target: string | undefined = moved.get(record.path);
       if (target !== undefined) {
@@ -139,7 +161,7 @@ export class DownloadController {
       this.listener?.onFailed(record);
       return;
     }
-    record.path = Downloads.uniquePath(dir, name);
+    record.path = Downloads.uniquePath(dir, name, this.takenPaths());
     record.name = Downloads.nameOf(record.path);
     record.total = Math.max(0, item.getTotalBytes());
     this.live.set(item.getGuid(), new LiveDownload(record, item));
@@ -159,13 +181,33 @@ export class DownloadController {
       const path: string = item.getFullPath();
       const record: DownloadRecord | undefined = this.continued.get(path);
       if (record === undefined) {
+        if (this.cancelEarly.delete(path)) {
+          this.cancelItem(item);
+          Downloads.discard(path);
+        }
         return undefined;
       }
       live = new LiveDownload(record, item);
       this.live.set(guid, live);
+      if (this.pauseEarly.delete(path)) {
+        this.pause(record);
+      }
     }
     live.item = item;
     return live;
+  }
+
+  private cancelItem(item: webview.WebDownloadItem): void {
+    try {
+      item.cancel();
+    } catch (err) {
+      Logger.warn('cancel download: ' + (err as BusinessError).message);
+    }
+  }
+
+  /** Files that belong to a row, there or not: a second download must not share one. */
+  private takenPaths(): string[] {
+    return this.items.map((item: DownloadRecord) => item.path).concat(Array.from(this.cancelEarly));
   }
 
   private update(item: webview.WebDownloadItem): void {
@@ -209,6 +251,11 @@ export class DownloadController {
     record.speed = 0;
     record.place = Downloads.placeOf(record.path);
     record.state = DownloadState.DONE;
+    if (record.incognito && Downloads.onlyInBrowser(record.place)) {
+      // The list is the only way to this file, so it has to outlive the incognito tabs.
+      record.incognito = false;
+      record.url = '';
+    }
     this.save(record, undefined);
     this.countRunning();
     DownloadNotifier.finished(record);
@@ -226,9 +273,12 @@ export class DownloadController {
       this.forget(item, record);
       return;
     }
+    Logger.info('download failed: ' + record.errorCode);
     record.speed = 0;
     record.state = DownloadState.FAILED;
     this.save(record, item);
+    // The engine's item can only be paused and resumed; a failed one is continued from what was saved.
+    this.forget(item, record);
     this.countRunning();
     DownloadNotifier.failed(record);
     this.listener?.onFailed(record);
@@ -237,6 +287,7 @@ export class DownloadController {
   private forget(item: webview.WebDownloadItem, record: DownloadRecord): void {
     this.live.delete(item.getGuid());
     this.continued.delete(record.path);
+    this.pauseEarly.delete(record.path);
   }
 
   // ------------------------------------------------------------ user actions
@@ -245,6 +296,11 @@ export class DownloadController {
     const record: DownloadRecord = this.own(shown);
     const live: LiveDownload | undefined = this.liveOf(record);
     if (live === undefined) {
+      if (this.continued.has(record.path)) {
+        this.pauseEarly.add(record.path);
+        record.state = DownloadState.PAUSED;
+        this.countRunning();
+      }
       return;
     }
     try {
@@ -268,7 +324,11 @@ export class DownloadController {
         this.markRunning(record);
         return;
       }
-      const data: Uint8Array | undefined = record.incognito ? undefined : await DownloadStore.resumeData(record.id);
+      if (this.pauseEarly.delete(record.path)) {
+        this.markRunning(record);
+        return;
+      }
+      const data: Uint8Array | undefined = record.canContinue() ? await DownloadStore.resumeData(record.id) : undefined;
       if (data !== undefined && data.length > 0) {
         this.continued.set(record.path, record);
         webview.WebDownloadManager.resumeDownload(webview.WebDownloadItem.deserialize(data));
@@ -277,14 +337,16 @@ export class DownloadController {
       }
     } catch (err) {
       Logger.warn('resume download: ' + (err as BusinessError).message);
+      this.continued.delete(record.path);
     }
     this.restart(record);
   }
 
   private restart(record: DownloadRecord): void {
     const url: string = record.url;
+    const incognito: boolean = record.incognito;
     this.remove(record);
-    this.listener?.onRestart(url);
+    this.listener?.onRestart(url, incognito);
   }
 
   private markRunning(record: DownloadRecord): void {
@@ -298,11 +360,10 @@ export class DownloadController {
     const live: LiveDownload | undefined = this.liveOf(record);
     if (live !== undefined) {
       this.forget(live.item, record);
-      try {
-        live.item.cancel();
-      } catch (err) {
-        Logger.warn('cancel download: ' + (err as BusinessError).message);
-      }
+      this.cancelItem(live.item);
+    } else if (this.continued.delete(record.path)) {
+      this.pauseEarly.delete(record.path);
+      this.cancelEarly.add(record.path);
     }
     if (record.state !== DownloadState.DONE) {
       Downloads.discard(record.path);
@@ -329,10 +390,10 @@ export class DownloadController {
     this.save(record, undefined);
   }
 
-  /** Forget what incognito tabs downloaded. Files stay, and so do entries that still need the user. */
+  /** Forget what incognito tabs downloaded. Files stay, and so do entries that are not finished. */
   dropIncognito(): void {
     for (const record of this.items.filter((item: DownloadRecord) => item.incognito)) {
-      if (record.state === DownloadState.DONE && record.place !== DownloadPlace.STAGED) {
+      if (record.state === DownloadState.DONE) {
         this.remove(record);
       }
     }

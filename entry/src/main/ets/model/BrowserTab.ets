@@ -370,6 +370,7 @@ export class BrowserTab {
   }
 
   goHome(): void {
+    this.stop();
     this.isHome = true;
     this.url = '';
     this.title = 'New tab';

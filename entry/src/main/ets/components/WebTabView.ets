@@ -310,6 +310,14 @@ export struct WebTabView {
             this.applyControllerSettings();
           })
           .onPageBegin((event) => {
+            if (this.tab.isHome) {
+              // Left behind by the start page, which has no address.
+              return;
+            }
+            if (DownloadController.shared().isFetching(event.url)) {
+              // A download that breaks off is reported as a page that failed; the page is still there.
+              return;
+            }
             this.tab.loading = true;
             this.tab.verdict = PageSecurity.NONE;
             this.tab.errorText = '';
@@ -331,7 +339,7 @@ export struct WebTabView {
           .onPageEnd((event) => {
             this.tab.loading = false;
             this.tab.progress = 100;
-            if (UrlUtils.isHome(event.url)) {
+            if (UrlUtils.isHome(event.url) || this.tab.isHome) {
               return;
             }
             this.tab.url = event.url;
@@ -359,14 +367,14 @@ export struct WebTabView {
           .onNavigationEntryCommitted((details) => {
             // Raised for frames too, and an advertisement must not name the page. Covers an
             // address the page changes without loading, which onPageBegin does not report.
-            if (details.isMainFrame && !UrlUtils.isHome(details.url)) {
+            if (details.isMainFrame && !this.tab.isHome && !UrlUtils.isHome(details.url)) {
               this.tab.url = details.url;
               this.onAddress(details.url);
             }
             this.tab.syncNavState();
           })
           .onErrorReceive((event) => {
-            if (event.request.isMainFrame()) {
+            if (event.request.isMainFrame() && !DownloadController.shared().isFetching(event.request.getRequestUrl())) {
               this.tab.errorText = event.error.getErrorInfo() + ' (' + event.error.getErrorCode() + ')';
               this.tab.loading = false;
             }
@@ -492,6 +500,12 @@ export struct WebTabView {
               // The page stays blocked until it gets an answer; null means no window.
               event.handler.setWebController(null);
               this.popupBlocked(event.targetUrl);
+              return;
+            }
+            if (UrlUtils.isForOtherApp(event.targetUrl)) {
+              // There will be no page to show in that window.
+              event.handler.setWebController(null);
+              this.offerOtherApp(event.targetUrl);
               return;
             }
             event.handler.setWebController(this.onNewWindow(event.targetUrl));

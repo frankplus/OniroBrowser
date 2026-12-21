@@ -32,8 +32,12 @@ export class SheetModel {
   }
 }
 
+let nextNoticeId: number = 1;
+
 /** A short message with one thing the user can do about it. */
 export class Notice {
+  /** Two notices may say the same and still do different things. */
+  readonly id: number = nextNoticeId++;
   message: string;
   actionLabel: string;
   run: () => void;

@@ -11,10 +11,14 @@ import { Logger } from './Logger';
 
 export class WindowMode {
   private static main: window.Window | undefined = undefined;
+  private static hide: boolean = false;
+  /** What the current window was last told, once it agreed. */
   private static hidden: boolean = false;
 
   static attach(main: window.Window): void {
     WindowMode.main = main;
+    WindowMode.hidden = false;
+    WindowMode.applyHidden();
   }
 
   static async setFullscreen(on: boolean, landscape: boolean): Promise<void> {
@@ -34,11 +38,22 @@ export class WindowMode {
   }
 
   static setHidden(on: boolean): void {
-    if (WindowMode.main === undefined || WindowMode.hidden === on) {
+    WindowMode.hide = on;
+    WindowMode.applyHidden();
+  }
+
+  private static applyHidden(): void {
+    const main: window.Window | undefined = WindowMode.main;
+    const hide: boolean = WindowMode.hide;
+    if (main === undefined || WindowMode.hidden === hide) {
       return;
     }
-    WindowMode.hidden = on;
-    WindowMode.main.setWindowPrivacyMode(on).catch((err: BusinessError) => {
+    main.setWindowPrivacyMode(hide).then(() => {
+      if (main === WindowMode.main) {
+        WindowMode.hidden = hide;
+        WindowMode.applyHidden();
+      }
+    }).catch((err: BusinessError) => {
       Logger.warn('window privacy: ' + err.message);
     });
   }

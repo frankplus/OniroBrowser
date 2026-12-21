@@ -33,7 +33,7 @@ export class DownloadRecord {
   place: DownloadPlace = DownloadPlace.PRIVATE;
   errorCode: number = 0;
   created: number = 0;
-  /** Started from an incognito tab: listed until the app closes, never stored. */
+  /** Started from an incognito tab: not stored, unless the file ends up where only the list can reach it. */
   incognito: boolean = false;
   /** The finished file is gone from where it was put. */
   missing: boolean = false;
@@ -48,6 +48,12 @@ export class DownloadRecord {
 
   isActive(): boolean {
     return this.state === DownloadState.RUNNING || this.state === DownloadState.PAUSED;
+  }
+
+  /** The engine can go on from the partial file. After a refusal by the site it would only wait. */
+  canContinue(): boolean {
+    return !this.incognito && (this.state === DownloadState.PAUSED ||
+      this.state === DownloadState.FAILED && DownloadRecord.connectionLost(this.errorCode));
   }
 
   /** 0 to 100, or -1 when the server did not say how much there is. */
@@ -77,6 +83,11 @@ export class DownloadRecord {
     return Format.bytes(this.received) + '  ·  ' + Downloads.placeLabel(this.place);
   }
 
+  /** 38 is a file that ended early, which is how a connection cut half way shows. */
+  private static connectionLost(code: number): boolean {
+    return code >= 20 && code < 30 || code === 38;
+  }
+
   /** The numbers are the engine's WebDownloadErrorCode. */
   static reason(code: number): string {
     if (code === 3) {
@@ -85,7 +96,7 @@ export class DownloadRecord {
     if (code > 0 && code < 20) {
       return 'the file could not be written';
     }
-    if (code >= 20 && code < 30) {
+    if (DownloadRecord.connectionLost(code)) {
       return 'the connection was lost';
     }
     if (code === 34 || code === 36) {

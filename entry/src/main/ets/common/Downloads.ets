@@ -144,9 +144,10 @@ export class Downloads {
     return name.length > 200 ? name.substring(name.length - 200) : name;
   }
 
-  /** dir/name, with "(1)", "(2)"... appended until nothing is overwritten. */
-  static uniquePath(dir: string, name: string): string {
-    if (!Downloads.exists(dir + '/' + name)) {
+  /** dir/name, with "(1)", "(2)"... appended until it is neither on disk nor among `taken`. */
+  static uniquePath(dir: string, name: string, taken: string[]): string {
+    const free = (path: string): boolean => !taken.includes(path) && !Downloads.exists(path);
+    if (free(dir + '/' + name)) {
       return dir + '/' + name;
     }
     const dot: number = name.lastIndexOf('.');
@@ -154,7 +155,7 @@ export class Downloads {
     const ext: string = dot > 0 ? name.substring(dot) : '';
     for (let i = 1; i <= MAX_COLLISION_TRIES; i++) {
       const candidate: string = dir + '/' + stem + '(' + i + ')' + ext;
-      if (!Downloads.exists(candidate)) {
+      if (free(candidate)) {
         return candidate;
       }
     }
@@ -171,6 +172,11 @@ export class Downloads {
       return DownloadPlace.PUBLIC;
     }
     return dir === Downloads.stagingDir() ? DownloadPlace.STAGED : DownloadPlace.PRIVATE;
+  }
+
+  /** Files other apps cannot see: without its row in the list, such a file is lost to the user. */
+  static onlyInBrowser(place: DownloadPlace): boolean {
+    return place === DownloadPlace.PRIVATE || place === DownloadPlace.STAGED;
   }
 
   static placeLabel(place: DownloadPlace): string {
@@ -204,7 +210,7 @@ export class Downloads {
   }
 
   /** Copies a file to where the user pointed the system's file picker. */
-  static copyToUri(path: string, uri: string): boolean {
+  static copyToUri(path: string, uri: string): Promise<boolean> {
     return Downloads.copyStream(path, uri);
   }
 
@@ -243,7 +249,7 @@ export class Downloads {
    * folder and returns the old and new paths. Staged pictures belong to the
    * user's pending Save to Gallery, and unfinished files to the engine.
    */
-  static sweepPending(unfinished: string[]): Map<string, string> {
+  static async sweepPending(unfinished: string[]): Promise<Map<string, string>> {
     const moved: Map<string, string> = new Map();
     Downloads.pruneStaged();
     const dir: string = Downloads.privateDir();
@@ -262,7 +268,7 @@ export class Downloads {
       if (unfinished.some((item: string) => item.length > 0 && path.startsWith(item))) {
         continue;
       }
-      const target: string = Downloads.moveToPublic(path, name);
+      const target: string = await Downloads.moveToPublic(path, name, unfinished);
       if (target.length > 0) {
         moved.set(path, target);
       }
@@ -296,9 +302,9 @@ export class Downloads {
     return dropped;
   }
 
-  private static moveToPublic(path: string, name: string): string {
-    const target: string = Downloads.uniquePath(Downloads.publicDir(), Downloads.safeName(name, 'download.bin'));
-    if (!Downloads.copyStream(path, target)) {
+  private static async moveToPublic(path: string, name: string, taken: string[]): Promise<string> {
+    const target: string = Downloads.uniquePath(Downloads.publicDir(), Downloads.safeName(name, 'download.bin'), taken);
+    if (!await Downloads.copyStream(path, target)) {
       return '';
     }
     try {
@@ -321,29 +327,30 @@ export class Downloads {
   /**
    * Buffered copy. fileIo.copyFile() goes through sendfile(), which the sharefs
    * mount behind the public folder rejects with EINVAL after creating an empty
-   * destination, so plain read/write is the only thing that works here.
+   * destination, so plain read/write is the only thing that works here. Never
+   * on the UI thread: a large file would block it until the system ends the app.
    */
-  private static copyStream(src: string, dest: string): boolean {
+  private static async copyStream(src: string, dest: string): Promise<boolean> {
     let from: fileIo.File | undefined = undefined;
     let to: fileIo.File | undefined = undefined;
     try {
-      from = fileIo.openSync(src, fileIo.OpenMode.READ_ONLY);
-      to = fileIo.openSync(dest, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
+      from = await fileIo.open(src, fileIo.OpenMode.READ_ONLY);
+      to = await fileIo.open(dest, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
       const buffer: ArrayBuffer = new ArrayBuffer(COPY_CHUNK);
       let offset: number = 0;
       while (true) {
         const readOptions: ReadOptions = { offset: offset, length: COPY_CHUNK };
-        const read: number = fileIo.readSync(from.fd, buffer, readOptions);
+        const read: number = await fileIo.read(from.fd, buffer, readOptions);
         if (read <= 0) {
           break;
         }
         const writeOptions: WriteOptions = { offset: offset, length: read };
-        fileIo.writeSync(to.fd, buffer, writeOptions);
+        await fileIo.write(to.fd, buffer, writeOptions);
         offset += read;
       }
       return true;
     } catch (err) {
-      Logger.warn('could not move download to public folder: ' + (err as BusinessError).message);
+      Logger.warn('could not copy a download: ' + (err as BusinessError).message);
       Downloads.discard(dest);
       return false;
     } finally {

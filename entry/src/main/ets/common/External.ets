@@ -78,6 +78,22 @@ export class External {
     });
   }
 
+  private static async dial(context: common.UIAbilityContext, phoneNumber: string): Promise<void> {
+    try {
+      await call.makeCall(context, phoneNumber);
+    } catch (err) {
+      // On the OpenHarmony 7.0 image of the Plinius makeCall itself fails ("URL is not
+      // defined"), so ask for the dialler the way it would have. That image's phone app
+      // comes up, but refuses the number from apps it does not know.
+      Logger.info('makeCall: ' + (err as Error).message);
+      await context.startAbility({
+        bundleName: 'com.ohos.contacts',
+        abilityName: 'com.ohos.contacts.MainAbility',
+        parameters: { 'phoneNumber': phoneNumber, 'pageFlag': 'page_call' }
+      });
+    }
+  }
+
   /** Hand a link such as mailto: to the app that knows it. False when there is none. */
   static async openLink(url: string): Promise<boolean> {
     const context: common.UIAbilityContext | undefined = External.context();
@@ -87,7 +103,7 @@ export class External {
     try {
       if (UrlUtils.scheme(url) === 'tel') {
         // Opens the dialler with the number filled in; calling stays with the user.
-        await call.makeCall(context, decodeURIComponent(url.substring(4)));
+        await External.dial(context, decodeURIComponent(url.substring(4)));
       } else {
         await context.openLink(url, { appLinkingOnly: false, hideFailureTipDialog: true });
       }

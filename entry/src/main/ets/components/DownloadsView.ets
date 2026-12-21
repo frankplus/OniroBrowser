@@ -7,7 +7,7 @@ import { DownloadController } from '../controller/DownloadController';
 import { DownloadRecord, DownloadState } from '../model/DownloadRecord';
 import { SettingsKeys } from '../model/Settings';
 import { SheetAction, SheetModel } from '../model/Sheet';
-import { DownloadPlace } from '../common/Downloads';
+import { DownloadPlace, Downloads } from '../common/Downloads';
 import { External } from '../common/External';
 import { Logger } from '../common/Logger';
 import { Theme } from '../common/Theme';
@@ -146,21 +146,25 @@ export struct DownloadsView {
         });
       }));
     }
-    actions.push(new SheetAction($r('app.media.ic_copy'), 'Copy download link', (): void => {
-      External.copy(record.url).then(() => {
-        this.onToast('Link copied');
-      }).catch((err: BusinessError) => {
-        Logger.warn('copy: ' + err.message);
-      });
-    }));
+    if (record.url.length > 0) {
+      actions.push(new SheetAction($r('app.media.ic_copy'), 'Copy download link', (): void => {
+        External.copy(record.url).then(() => {
+          this.onToast('Link copied');
+        }).catch((err: BusinessError) => {
+          Logger.warn('copy: ' + err.message);
+        });
+      }));
+    }
     if (record.state !== DownloadState.DONE) {
       actions.push(new SheetAction($r('app.media.ic_close'), 'Cancel download', (): void => {
         this.downloads.remove(record);
       }, true));
     } else {
-      actions.push(new SheetAction($r('app.media.ic_close'), 'Remove from list', (): void => {
-        this.downloads.remove(record);
-      }));
+      if (!hasFile || !Downloads.onlyInBrowser(record.place)) {
+        actions.push(new SheetAction($r('app.media.ic_close'), 'Remove from list', (): void => {
+          this.downloads.remove(record);
+        }));
+      }
       if (hasFile) {
         actions.push(new SheetAction($r('app.media.ic_delete'), 'Delete file', (): void => {
           this.downloads.deleteFile(record);

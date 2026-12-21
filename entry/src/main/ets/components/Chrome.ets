@@ -342,6 +342,7 @@ export struct OverlayHeader {
           .fillColor(Theme.of(this.isDark).textDim)
           .accessibilityText(this.actionLabel)
           .id('overlayAction')
+          .id('overlayAction')
           .onClick(() => {
             this.onAction();
           })

@@ -55,6 +55,8 @@ export default function sitePermissionsTest() {
       expect(SiteData.cookieNames('').length).assertEqual(0);
       expect(SiteData.cookieScopes('www.a.example').join()).assertEqual(',; Domain=www.a.example,; Domain=a.example');
       expect(SiteData.cookieScopes('10.0.0.1').length).assertEqual(1);
+      expect(SiteData.cookiePaths('https://a.example').join()).assertEqual('/');
+      expect(SiteData.cookiePaths('https://a.example/x/y?z=/q').join()).assertEqual('/,/x,/x/,/x/y');
     });
   });
 }

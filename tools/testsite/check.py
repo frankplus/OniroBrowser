@@ -127,6 +127,18 @@ class Device:
         self.cli("input", "--type", "keyEvent", "--key", "Back")
         time.sleep(1)
 
+    def tap_near(self, text, name):
+        """Tap the element with this id in the row that shows the text."""
+        shown = self.layout()
+        row = re.search(rf'"{text}[^"]*".*? c=[\d.]+,([\d.]+)', shown)
+        if row:
+            for found in re.finditer(rf"#{name} c=([\d.]+),([\d.]+)", shown):
+                if abs(float(found.group(2)) - float(row.group(1))) < 0.03:
+                    self.cli("input", "--type", "click", "--fx", found.group(1), "--fy", found.group(2))
+                    time.sleep(0.8)
+                    return True
+        return False
+
     def menu(self, entry):
         self.tap_bar(0.9)
         self.tap_id("menu" + entry)
@@ -333,7 +345,68 @@ def check_sitedata(d):
     d.tap("Delete cookies and data of this site")
     time.sleep(2)
     seen = json.loads(d.report("seen"))
-    equal([key for key, found in seen.items() if found and key != "cache"], [], "left after deleting")
+    equal([key for key, found in seen.items() if found], [], "left after deleting")
+
+
+def check_securecookie(d):
+    """Cookies that only a secure page may set are deleted too."""
+    d.fresh()
+    d.link(SECURE + "/storage?mark=safe&write", wait=4)
+    if d.shows("Continue", tries=2):
+        d.tap("Continue")
+    equal(d.report("wrote"), "yes", "the page stored its marks")
+    d.tap_id("security" + str(d.icon()))
+    d.site("clear")
+    d.tap("Delete cookies and data of this site")
+    equal(d.shows("Data of this site deleted"), True, "no cookie was left")
+    seen = json.loads(d.report("seen"))
+    equal([key for key, found in seen.items() if found], [], "left after deleting")
+
+
+def check_incognitodata(d):
+    """Deleting a site's data in an incognito tab leaves the normal tabs alone."""
+    d.fresh()
+    d.link(SITE + "/storage?mark=both&write", wait=3)
+    equal(d.report("wrote"), "yes", "the normal tab stored its marks")
+    d.menu("Incognito")
+    d.site("clear")
+    d.type("omniboxInput", "http://localhost:8080/storage?mark=both&write")
+    d.tap("Open this address")
+    equal(d.report("wrote"), "yes", "the incognito tab stored its marks")
+    d.tap_id("security2")
+    d.site("clear")
+    d.tap("Delete cookies and data of this site")
+    time.sleep(2)
+    seen = json.loads(d.report("seen"))
+    equal([key for key, found in seen.items() if found], [], "left in the incognito tab")
+    d.site("clear")
+    d.link(SITE + "/storage?mark=both", wait=3)
+    seen = json.loads(d.report("seen"))
+    equal([key for key, found in seen.items() if not found], [], "lost in the normal tab")
+
+
+def check_homeaddress(d):
+    """A page left for the start page does not write its address there."""
+    d.fresh()
+    d.link(SITE + "/moving", wait=3)
+    # The field itself; the page behind the start page is in the layout too.
+    field = r'^TextInput "localhost:8080/moving[^"]*".*#omniboxInput'
+    equal(bool(re.search(field, d.layout(), re.M)), True, "the address shows on the page")
+    d.tap_bar(0.5)
+    time.sleep(1.5)
+    equal(bool(re.search(field, d.layout(), re.M)), False, "the address shows on the start page")
+
+
+def check_twopopups(d):
+    """The notice about a second blocked pop-up opens the second one."""
+    d.fresh()
+    d.menu("Incognito")  # where the notice only opens the window and remembers nothing
+    d.site("clear")
+    d.type("omniboxInput", "http://localhost:8080/twopopups")
+    d.tap("Open this address")
+    d.report("both")
+    d.tap("Open")
+    equal(d.shows("Page 9"), True, "the last pop-up opened")
 
 
 def check_engine(d):
@@ -360,7 +433,7 @@ def check_engine(d):
 
 
 def check_days(d):
-    """History is grouped by day and can be searched."""
+    """History is grouped by day, can be searched, and a part of it can be deleted."""
     d.fresh()
     d.link(SITE + "/page/4001")
     d.link(SITE + "/page/4002")
@@ -370,6 +443,12 @@ def check_days(d):
     text = d.layout()
     # Quoted as a row; the page behind the list is in the layout too.
     equal(('Text "Page 4001"' in text, 'Text "Page 4002"' in text), (True, False), "pages found by the search")
+    d.type("historySearch", "Page 400")
+    equal(d.shows("Page 4002"), True, "both pages found")
+    d.tap_id("overlayAction")
+    d.tap("Last hour")
+    text = d.layout()
+    equal(('Text "Page 4001"' in text, 'Text "Page 4002"' in text), (False, False), "the last hour is gone")
 
 
 def check_history(d):
@@ -451,12 +530,18 @@ def check_desktop(d):
 def drop_downloads(d):
     """Empty the download list."""
     d.menu("Downloads")
+    drop_downloads_here(d)
+    d.back()
+
+
+def drop_downloads_here(d):
+    """The same with the list open. Files that only the list can reach are deleted."""
     for _ in range(12):
         if "#downloadMore" not in d.layout():
             break
         d.tap_id("downloadMore")
-        d.tap("Remove from list" if d.shows("Remove from list", tries=1) else "Cancel download")
-    d.back()
+        shown = d.layout()
+        d.tap(next(text for text in ("Remove from list", "Delete file", "Cancel download") if text in shown))
 
 
 def check_downloads(d):
@@ -489,6 +574,72 @@ def check_downloads(d):
     equal(again < 4500000, True, f"it continued instead of starting over ({before} bytes, then {again})")
 
 
+def check_brokendownloads(d):
+    """A failed download goes on where it stopped, and clearing it leaves other files alone."""
+    d.fresh()
+    drop_downloads(d)
+    d.site("clear")
+    d.link(SITE + "/downloads", wait=3)
+    d.tap("Connection lost until mended")
+    if d.shows("Allow", tries=2):
+        d.tap("Allow")
+    d.menu("Downloads")
+    d.status(r"Failed[^\"]*", tries=60)  # the engine tries again a few times by itself
+    d.site("mend")
+    d.tap_id("downloadResume")
+    d.status(r"97\.7 KB  ·  In ")
+    sent = int(d.site("sent"))
+    equal(sent < 130000, True, f"it continued instead of starting over ({sent} bytes sent)")
+    drop_downloads_here(d)
+    d.back()
+    d.site("clear")
+    equal(d.shows("This page could not be loaded", tries=1), False, "the failed download took the page away")
+    time.sleep(8)  # until the notice no longer covers the link
+    d.tap("Connection lost until mended")
+    d.menu("Downloads")
+    d.status(r"Failed[^\"]*", tries=60)
+    d.back()
+    d.site("mend")
+    time.sleep(8)
+    d.tap("Connection lost until mended")
+    d.menu("Downloads")
+    d.status(r"97\.7 KB  ·  In ")
+    equal(d.tap_near("Failed", "downloadMore"), True, "the failed row has a menu")
+    d.tap("Cancel download")
+    equal("Failed" in d.layout(), False, "the failed row is gone")
+    d.stop()
+    d.start()
+    d.menu("Downloads")
+    d.status(r"97\.7 KB  ·  In ")
+    equal(d.shows("File no longer available", tries=1), False, "the finished file is gone")
+
+
+def check_incognitodownload(d):
+    """A file from an incognito tab can still be reached when the tab is closed."""
+    d.fresh()
+    drop_downloads(d)
+    d.menu("Incognito")
+    d.type("omniboxInput", "http://localhost:8080/downloads")
+    d.tap("Open this address")
+    time.sleep(2)
+    d.tap("Small text")
+    if d.shows("Allow", tries=2):
+        d.tap("Allow")
+    time.sleep(1)
+    d.tap_bar(0.7)
+    d.tap("Close all")
+    d.menu("Downloads")
+    if d.shows("No downloads yet", tries=2):  # it went to the public folder
+        return
+    d.stop()
+    d.start()
+    d.menu("Downloads")
+    d.status(r"In the browser")
+    d.tap_id("downloadMore")
+    equal(d.shows("Copy download link", tries=1), False, "the list kept the address")
+    equal(d.shows("Remove from list", tries=1), False, "the only way to the file can be removed")
+
+
 def check_incognito(d):
     """An incognito tab keeps its storage to itself and leaves nothing behind."""
     d.fresh()
@@ -511,7 +662,7 @@ def check_incognito(d):
     d.type("omniboxInput", "http://localhost:8080/storage?mark=secret")
     d.tap("Open this address")
     seen = json.loads(d.report("seen"))
-    # The Cache Storage API cannot be cleared by an app; see docs.
+    # The Cache Storage API cannot be cleared by an app.
     equal([key for key, found in seen.items() if found and key != "cache"], [], "left in the next incognito tab")
     d.stop()
     d.start()
@@ -572,6 +723,11 @@ def check_otherapps(d):
     equal(d.shows("Open another app?"), True, "the browser asks")
     d.tap("Open")
     equal(d.shows("No app can open this link"), True, "it says when there is no app")
+    tabs = d.tab_count()
+    d.tap("Mail in a new window")
+    equal(d.shows("Open another app?"), True, "the browser asks for a new window too")
+    d.tap("Cancel")
+    equal(d.tab_count(), tabs, "tabs after a link that has no page")
 
 
 def check_menus(d):

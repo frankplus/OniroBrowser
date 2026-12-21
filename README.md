@@ -92,6 +92,17 @@ entry/src/main/ets/
   asks again only when it connects anew; until then the warning stays.
 * **There is no share service.** Sharing sends `ohos.want.action.sendData`; when no
   app takes it, the text is copied.
+* **`WebStorage.deleteOrigin()` knows only the normal storage.** Called for an
+  incognito tab it deletes the data of the normal ones. `SiteData` therefore
+  clears a site from inside its page, which reaches the Cache Storage API too.
+* **A download that breaks off looks like a failed page.** The engine sends
+  `onPageBegin` and `onErrorReceive` for the file's address although the page
+  stays, so the tab ignores both while that file is being fetched.
+* **A failed download is not resumed like a paused one.** `WebDownloadItem.resume()`
+  refuses it; `WebDownloadManager.resumeDownload()` continues it from the
+  serialized item.
+* **`call.makeCall()` fails on OpenHarmony 7.0** ("URL is not defined"). The phone
+  app is then opened directly, and does not take the number from this app.
 * **`onRefreshAccessedHistory` and `onPageVisible` fire for frames too,** with the
   frame's address. The tab's address is taken from `onNavigationEntryCommitted`,
   for the main frame only.

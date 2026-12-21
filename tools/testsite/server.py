@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 REPORTS = []
 REQUESTS = []
+MENDED = [False]  # /mend ends the loss of connections, /clear brings it back
 SENT = [0]  # bytes of files, to tell a resumed download from one that started over
 
 STYLE = """<meta name=viewport content="width=device-width,initial-scale=1">
@@ -56,12 +57,16 @@ navigator.mediaDevices.getUserMedia({video:true}).then(()=>report('cam','ok'),e=
 <a class=b href="/file/small.txt?size=2000">Small text</a>
 <a class=b href="/file/slow.bin?size=5000000&rate=50000">5 MB, slowly</a>
 <a class=b href="/file/picture.png?size=0">Picture</a>
-<a class=b href="/file/broken.bin?size=100000&cut=50000">Connection lost half way</a>""",
+<a class=b href="/file/broken.bin?size=100000&cut=50000">Connection lost half way</a>
+<a class=b href="/file/mended.bin?size=100000&cut=50000&mend=1">Connection lost until mended</a>""",
     "picture": """<h1>Picture</h1><img id=i src="/picture.png" style="width:100%">""",
     "frame": """<h1>Frame</h1><iframe src="http://127.0.0.1:8080/page/5"></iframe>
 <button onclick="history.pushState(0,'','/frame?moved')">Change the address</button>
 <script>addEventListener('devicemotion',()=>{})</script>""",
-    "links": """<h1>Links</h1><a class=b href="/page/2">Plain link</a>
+    "moving": """<h1>Moving</h1><script>let n=0;setInterval(()=>history.replaceState(0,'','/moving?'+n++),300)</script>""",
+    "twopopups": """<h1>Two pop-ups</h1><script>setTimeout(()=>window.open('/page/8'),300);
+setTimeout(()=>{window.open('/page/9');report('both','asked')},1500)</script>""",
+    "links": """<h1>Links</h1><a class=b href="mailto:new@example.org" target=_blank>Mail in a new window</a><a class=b href="/page/2">Plain link</a>
 <a class=b href="mailto:someone@example.org">Mail link</a><a class=b href="oniro-nothing:x">Unknown app</a>
 <p style="font-size:30px">Selectable</p>
 <iframe src="data:text/html,<script>location='oniro-frame:x'</script>" hidden></iframe>""",
@@ -101,11 +106,12 @@ async function call(){try{const s=await navigator.mediaDevices.getUserMedia({aud
     # ?mark=name looks for traces of an earlier visit, ?mark=name&write leaves them.
     "storage": """<h1>Storage</h1><div id=log></div><script>
 (async()=>{const query=new URLSearchParams(location.search),mark=query.get('mark')||'mark';
-const seen={cookie:document.cookie.includes(mark+'='),local:!!localStorage[mark],
+const seen={cookie:document.cookie.includes(mark+'='),deep:document.cookie.includes(mark+'-deep='),local:!!localStorage[mark],
  idb:(await indexedDB.databases()).some(d=>d.name===mark),cache:await caches.has(mark)};
 report('seen',JSON.stringify(seen));
 report('cached',await (await fetch('/counter?'+mark,{cache:'force-cache'})).text());
-if(query.has('write')){document.cookie=mark+'=1;max-age=86400';localStorage[mark]=1;
+if(query.has('write')){document.cookie=mark+'=1;max-age=86400';document.cookie=mark+'-deep=1;path=/storage;max-age=86400';
+ if(location.protocol==='https:')document.cookie='__Host-'+mark+'=1;path=/;secure;max-age=86400';localStorage[mark]=1;
  indexedDB.open(mark);await caches.open(mark);report('wrote','yes')}})()</script>""",
     "ads": """<h1>Ad blocking</h1><div class="ad-banner" id=hidden>element rule target</div>
 <img id=i src="/adserver/banner.png"><div id=log></div><script>
@@ -198,6 +204,10 @@ class Handler(BaseHTTPRequestHandler):
             SENT[0] = 0
             REPORTS.clear()
             REQUESTS.clear()
+            MENDED[0] = False
+            self.send("ok", "text/plain")
+        elif name == "mend":
+            MENDED[0] = True
             self.send("ok", "text/plain")
         elif name.startswith("file/"):
             self.send_file(name[5:], query)
@@ -212,6 +222,8 @@ class Handler(BaseHTTPRequestHandler):
         size = int(query.get("size", ["0"])[0])
         rate = int(query.get("rate", ["0"])[0])
         cut = int(query.get("cut", ["0"])[0])
+        if "mend" in query and MENDED[0]:
+            cut = 0
         body = png() if name.endswith(".png") else bytes(ord("a") + i % 26 for i in range(size))
         start = 0
         span = self.headers.get("Range", "")
