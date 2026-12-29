@@ -127,11 +127,11 @@ export class External {
     }
     let file: fileIo.File | undefined = undefined;
     try {
-      file = fileIo.openSync(uri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      file = await fileIo.open(uri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       const bytes: ArrayBuffer = new util.TextEncoder().encodeInto(text).buffer as ArrayBuffer;
       let done: number = 0;
       while (done < bytes.byteLength) {
-        done += fileIo.writeSync(file.fd, bytes.slice(done));
+        done += await fileIo.write(file.fd, done === 0 ? bytes : bytes.slice(done));
       }
       return true;
     } catch (err) {
@@ -139,7 +139,7 @@ export class External {
       return false;
     } finally {
       if (file !== undefined) {
-        fileIo.closeSync(file);
+        await fileIo.close(file);
       }
     }
   }
